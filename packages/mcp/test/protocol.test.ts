@@ -37,7 +37,7 @@ afterEach(async () => {
 
 it("publishes usable JSON schemas for all MCP tools", async () => {
   const { tools } = await client.listTools();
-  expect(tools).toHaveLength(17);
+  expect(tools).toHaveLength(21);
   const read = tools.find((tool) => tool.name === "read_document")!;
   expect(read.inputSchema.required).toContain("path");
   expect(read.inputSchema.required).not.toContain("committed_only");

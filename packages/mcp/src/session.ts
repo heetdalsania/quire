@@ -26,6 +26,16 @@ export class AgentSession {
   readonly awareness: Awareness;
   private ws: WebSocket | null = null;
   private synced = false;
+  private closed = false;
+  /**
+   * Set once the server has refused one of this session's updates.
+   *
+   * Yjs needs every update from a client in order, so the server holds each later update
+   * back waiting for the refused one, which never comes. A diverged session would keep
+   * reporting edits that nobody else ever sees; it has to be replaced, not reused.
+   */
+  private diverged = false;
+  private readonly confirmations: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
   /** Refusals from the server, e.g. an exhausted leash. Surfaced to the agent verbatim. */
   readonly notices: string[] = [];
 
@@ -42,6 +52,42 @@ export class AgentSession {
       const enc = encoding.createEncoder();
       encoding.writeVarUint(enc, MSG_AWARENESS);
       encoding.writeVarUint8Array(enc, encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
+      this.send(encoding.toUint8Array(enc));
+    });
+  }
+
+  /** False once the connection has dropped or the server has refused an update. */
+  get usable(): boolean {
+    return !this.closed && !this.diverged && this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /**
+   * Wait until the server has processed everything sent so far.
+   *
+   * The server answers a sync request in order with everything else on the socket, so
+   * once the answer arrives any refusal of an earlier write has arrived too. This replaces
+   * guessing at a delay, which reported success whenever a refusal was slow.
+   */
+  async confirm(timeoutMs = 5000): Promise<void> {
+    // A refused session can still answer; only a closed one cannot. The refusal itself is
+    // what the caller needs to hear about.
+    if (this.closed || this.ws?.readyState !== WebSocket.OPEN) {
+      throw new Error("Lost the connection to the Quire host. Retry the call.");
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = this.confirmations.indexOf(waiter);
+        if (index !== -1) this.confirmations.splice(index, 1);
+        reject(new Error("The Quire host did not confirm the edit in time. Read the document before retrying."));
+      }, timeoutMs);
+      const waiter = {
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: (error: Error) => { clearTimeout(timer); reject(error); },
+      };
+      this.confirmations.push(waiter);
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, MSG_SYNC);
+      writeSyncStep1(enc, this.doc);
       this.send(encoding.toUint8Array(enc));
     });
   }
@@ -82,6 +128,7 @@ export class AgentSession {
         const type = decoding.readVarUint(decoder);
         if (type === MSG_NOTICE) {
           this.notices.push(decoding.readVarString(decoder));
+          this.diverged = true;
           return;
         }
         if (type === MSG_EPOCH) return;
@@ -101,6 +148,8 @@ export class AgentSession {
             this.synced = true;
             clearTimeout(timer);
             resolve();
+          } else if (step === SYNC_STEP_2) {
+            this.confirmations.shift()?.resolve();
           }
         }
       });
@@ -108,6 +157,14 @@ export class AgentSession {
       ws.on("error", (err) => {
         clearTimeout(timer);
         reject(err);
+      });
+      ws.on("close", () => {
+        this.closed = true;
+        clearTimeout(timer);
+        reject(new Error(`The Quire host at ${this.baseUrl} closed the connection`));
+        for (const waiter of this.confirmations.splice(0)) {
+          waiter.reject(new Error("Lost the connection to the Quire host before the edit was confirmed. Read the document before retrying."));
+        }
       });
     });
   }
@@ -191,6 +248,7 @@ export class AgentSession {
   }
 
   close(): void {
+    this.closed = true;
     this.awareness.destroy();
     this.ws?.close();
     this.doc.destroy();

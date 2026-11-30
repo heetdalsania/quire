@@ -1062,3 +1062,42 @@ body.commenting #editor { opacity: 0.92; }
 }
 .artifact-conversation button:disabled { opacity: .5; cursor: default; }
 .artifact-conversation pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
+
+/* ── team: presence, following, connection, tasks, activity ───────────── */
+
+button.avatar { cursor: pointer; padding: 0; font: inherit; font-size: 10px; font-weight: 680; }
+button.avatar[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); transform: translateY(-1.5px); }
+.file-presence { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; font-size: 10px; color: var(--muted); vertical-align: middle; }
+.file-presence i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.file-presence i.agent { border-radius: 2px; }
+
+#connection-banner, #follow-bar {
+  margin: 0 14px 8px; padding: 8px 12px; border-radius: var(--r-md);
+  font-size: 12.5px; line-height: 1.45; border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--surface) 80%, var(--base));
+}
+#connection-banner { border-left: 3px solid var(--remove); }
+#connection-banner[data-problem="reconnecting"] { border-left-color: var(--agent); }
+#follow-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-left: 3px solid var(--accent); }
+#follow-bar[hidden], #connection-banner[hidden] { display: none; }
+#follow-bar button, #me-btn.unset { border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 4px 9px; cursor: pointer; }
+#me-btn.unset { border-style: dashed; }
+
+#task-filter, #activity-filter { margin: -4px 0 8px; }
+.task-row { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.task-row input { margin-top: 3px; accent-color: var(--accent); }
+.task-open, .activity-row {
+  display: grid; gap: 2px; width: 100%; text-align: left; padding: 0; border: 0; background: none;
+  color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.4; cursor: pointer; overflow-wrap: anywhere;
+}
+.task-open small, .activity-row small { color: var(--muted); font-size: 11px; }
+.task-open:hover span, .activity-row:hover span { text-decoration: underline; text-underline-offset: 2px; }
+.activity-row { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.activity-row.refused span { color: var(--remove); }
+#name-dialog { width: min(420px, calc(100vw - 24px)); padding: 24px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--base); color: var(--text); }
+#name-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+#name-dialog h2 { margin: 0 0 10px; font-size: 18px; letter-spacing: 0; }
+#name-dialog p { font-size: 13px; line-height: 1.5; color: var(--subtle); }
+#name-dialog input { width: 100%; min-height: 34px; padding: 5px 8px; margin: 12px 0 16px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; }
+#name-dialog form { display: flex; justify-content: end; gap: 8px; }
+#name-dialog button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }

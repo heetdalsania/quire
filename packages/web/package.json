@@ -16,6 +16,7 @@
     "@codemirror/view": "^6.43.15",
     "@quire/bridge": "*",
     "dompurify": "^3.4.17",
+    "fast-diff": "^1.3.0",
     "lib0": "^0.2.119",
     "marked": "^18.1.2",
     "mermaid": "^11.17.2",

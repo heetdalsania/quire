@@ -29,6 +29,10 @@
     "./replay": {
       "types": "./dist/src/replay.d.ts",
       "default": "./dist/src/replay.js"
+    },
+    "./diff": {
+      "types": "./dist/src/diff.d.ts",
+      "default": "./dist/src/diff.js"
     }
   },
   "scripts": {

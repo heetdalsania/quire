@@ -59,6 +59,7 @@
         <div id="backlinks"></div>
       </section>
       <footer id="workspace-settings">
+        <button id="me-btn" title="Choose the name others see. It is not verified.">You</button>
         <button id="connect-agent" data-i18n="Connect agent">Connect agent</button>
         <label for="interface-language" data-i18n="Language">Language</label>
         <select id="interface-language">
@@ -130,6 +131,12 @@
         <div id="presence"></div>
       </div>
 
+      <div id="connection-banner" role="status" hidden></div>
+      <div id="follow-bar" hidden>
+        <span id="follow-text"></span>
+        <button id="follow-stop">Stop following</button>
+      </div>
+
       <div id="replay-bar" hidden>
         <button id="replay-close" class="panel-close" aria-label="Close replay"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
         <input id="replay-range" type="range" min="0" max="0" value="0" step="1" aria-label="Replay position" />
@@ -168,9 +175,19 @@
         <h2>Comments <span id="cmt-count" class="count">0</span></h2>
         <div id="comments"></div>
       </section>
+      <section id="tasks-section">
+        <h2>Tasks <span id="task-count" class="count">0</span></h2>
+        <div id="task-filter"></div>
+        <div id="tasks"></div>
+      </section>
       <section id="agents-section" hidden>
         <h2>Applied agent edits</h2>
         <div id="agents"></div>
+      </section>
+      <section id="activity-section">
+        <h2>Activity</h2>
+        <div id="activity-filter"></div>
+        <div id="activity"></div>
       </section>
     </aside>
 

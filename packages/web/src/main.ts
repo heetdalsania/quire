@@ -34,6 +34,12 @@ import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
 import { onColorSchemeChange, renderPreview } from "./preview.js";
 import { SyncProvider } from "./provider.js";
+import { loadIdentity, saveIdentity, validName } from "./identity.js";
+import {
+  type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, renderActivity, renderTasks, safeColor,
+} from "./team.js";
+import { applyExternalChange } from "@quire/bridge/diff";
+import fastDiff from "fast-diff";
 import {
   CommentStore,
   acceptSuggestion,
@@ -46,9 +52,6 @@ import {
   scrollTo,
 } from "./rail.js";
 
-const PALETTE = ["#3b5bdb", "#c2255c", "#2f9e44", "#e8590c", "#7048e8", "#0c8599"];
-const ANIMALS = ["Otter", "Heron", "Falcon", "Marten", "Ibex", "Lynx", "Plover", "Vole"];
-const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)]!;
 const activeShareToken = new URLSearchParams(location.search).get("share");
 
 /** Carry a capability on every API request without teaching each feature about sharing. */
@@ -59,8 +62,8 @@ function withShare(path: string): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-// Identity is generated in the browser. No account, no signup, nothing sent anywhere.
-const me = { id: `u_${Math.random().toString(36).slice(2, 10)}`, name: pick(ANIMALS), color: pick(PALETTE), kind: "human" as const };
+// Identity lives in the browser and is self-reported. No account, no signup.
+const me = loadIdentity();
 
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector<T>(sel)!;
 const filesEl = $("#files");
@@ -94,6 +97,340 @@ interface RevertSummary {
   restoredAt: number | null;
   chars: number;
 }
+/**
+ * The document as it stood when the connection dropped.
+ *
+ * If the host restarts while someone is typing, their copy belongs to a lineage the new host
+ * does not share and merging it would double the document. What they typed since this point
+ * is carried across instead, as a three-way merge onto the host's fresh copy.
+ */
+let disconnectedText: string | null = null;
+const CARRY_KEY = "quire:carry";
+let resyncing: string | null = null;
+let recentResyncs: number[] = [];
+
+function carryAcrossRestart(path: string): void {
+  const local = ytext?.toString() ?? null;
+  if (local !== null && disconnectedText !== null && local !== disconnectedText) {
+    try {
+      sessionStorage.setItem(CARRY_KEY, JSON.stringify({ path, base: disconnectedText, local, at: Date.now() }));
+    } catch { /* Without storage the reload still happens; only the carried text is lost. */ }
+  }
+  const url = new URL(location.href);
+  url.searchParams.set("doc", path);
+  history.replaceState(history.state, "", url);
+  location.reload();
+}
+
+async function applyCarriedText(path: string, from: SyncProvider): Promise<void> {
+  let carry: { path: string; base: string; local: string; at: number } | null = null;
+  try {
+    carry = JSON.parse(sessionStorage.getItem(CARRY_KEY) ?? "null");
+  } catch { return; }
+  if (!carry || carry.path !== path) return;
+  try { sessionStorage.removeItem(CARRY_KEY); } catch { /* Removal is best effort. */ }
+  if (Date.now() - carry.at > 30 * 60_000) return;
+  await from.synced;
+  if (provider !== from || !view || !ytext) return;
+
+  const scratch = new Y.Doc();
+  const text = scratch.getText("content");
+  text.insert(0, ytext.toString());
+  applyExternalChange(text, carry.base, carry.local);
+  const merged = text.toString();
+  scratch.destroy();
+
+  const before = view.state.doc.toString();
+  if (merged === before) return;
+  // Through the editor, as typing, so the carried words stay attributed to this person.
+  const changes: Array<{ from: number; to?: number; insert?: string }> = [];
+  let position = 0;
+  for (const [op, chunk] of fastDiff(before, merged)) {
+    if (op === fastDiff.EQUAL) position += chunk.length;
+    else if (op === fastDiff.INSERT) changes.push({ from: position, insert: chunk });
+    else { changes.push({ from: position, to: position + chunk.length }); position += chunk.length; }
+  }
+  view.dispatch({ changes });
+  toast("The host restarted. What you typed while it was away has been kept.");
+}
+
+/**
+ * The host refused one of this person's edits.
+ *
+ * Their copy now holds a change the host will never accept, and every later edit depends
+ * on it, so nothing more they type would reach anyone. Start again from the host's copy,
+ * including the offline store that would otherwise bring the refused change straight back.
+ */
+async function resyncAfterRefusal(path: string, message: string): Promise<void> {
+  toast(message, true);
+  const now = Date.now();
+  recentResyncs = recentResyncs.filter((at) => now - at < 10_000);
+  if (resyncing === path || current !== path || recentResyncs.length >= 3) return;
+  recentResyncs.push(now);
+  resyncing = path;
+  try {
+    const stale = persistence;
+    persistence = null;
+    await stale?.clearData();
+    if (current === path) await open(path);
+  } finally {
+    resyncing = null;
+  }
+}
+
+// ---------------------------------------------------------------- team
+
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && following) stopFollowing(); });
+
+/** Who is in which document, from the host. Drives file-tree dots and following. */
+let vaultPresence: Record<string, Array<{ clientId: number; id: string | null; name: string; color: string; kind: string }>> = {};
+let following: { id: string; name: string } | null = null;
+let followNavigating = false;
+/** Pending give-up while the followed person is between documents. */
+let followLost: number | null = null;
+let tasks: VaultTask[] = [];
+let taskFilter: "mine" | "all" = "all";
+let activity: ActivityEvent[] = [];
+let activityScope: "doc" | "vault" = "doc";
+let connectionTimer: number | null = null;
+
+/** The handle others use to assign work to this person: the first word of their name. */
+const myHandle = (): string => me.name.split(" ")[0]!.replace(/^@/, "");
+
+function cursorIndex(head: unknown): number | null {
+  if (!head || !doc || !ytext) return null;
+  try {
+    const value = head as Record<string, unknown>;
+    // Browsers share cursors as JSON; agents share the encoded bytes.
+    const relative = "type" in value || "tname" in value || "item" in value
+      ? Y.createRelativePositionFromJSON(value)
+      : Y.decodeRelativePosition(head instanceof Uint8Array ? head : new Uint8Array(Object.values(value) as number[]));
+    const absolute = Y.createAbsolutePositionFromRelativePosition(relative, doc);
+    return absolute && absolute.type === ytext ? absolute.index : null;
+  } catch {
+    return null;
+  }
+}
+
+function startFollowing(id: string, name: string): void {
+  following = { id, name };
+  $("#follow-text").textContent = `Following ${name}`;
+  $("#follow-bar").hidden = false;
+  renderPresence();
+  followTick();
+}
+
+function stopFollowing(message?: string): void {
+  if (!following) return;
+  following = null;
+  if (followLost !== null) { window.clearTimeout(followLost); followLost = null; }
+  $("#follow-bar").hidden = true;
+  renderPresence();
+  if (message) toast(message);
+}
+
+/** Keep the followed person in view, and go with them when they switch documents. */
+function followTick(): void {
+  if (!following || followNavigating || !provider || !view || !doc) return;
+  for (const [clientId, state] of provider.awareness.getStates()) {
+    const peer = state as { user?: { id?: string }; cursor?: { head?: unknown } | null };
+    if (clientId === doc.clientID || peer.user?.id !== following.id) continue;
+    if (followLost !== null) { window.clearTimeout(followLost); followLost = null; }
+    const index = cursorIndex(peer.cursor?.head);
+    if (index !== null) {
+      view.dispatch({ effects: EditorView.scrollIntoView(Math.min(index, view.state.doc.length), { y: "center" }) });
+    }
+    return;
+  }
+  const elsewhere = Object.entries(vaultPresence).find(([path, people]) => path !== current && people.some((p) => p.id === following!.id));
+  if (elsewhere) {
+    if (followLost !== null) { window.clearTimeout(followLost); followLost = null; }
+    followNavigating = true;
+    void open(elsewhere[0]).finally(() => { followNavigating = false; });
+  } else if (followLost === null) {
+    // Switching documents means leaving one before arriving in the next, so vanishing
+    // from here is not yet leaving. Give the host a moment to report where they went.
+    const who = following;
+    followLost = window.setTimeout(() => {
+      followLost = null;
+      if (following !== who) return;
+      const found = Object.values(vaultPresence).some((people) => people.some((p) => p.id === who.id));
+      if (found) followTick();
+      else stopFollowing(`${who.name} has left.`);
+    }, 4000);
+  }
+}
+
+async function refreshPresence(): Promise<void> {
+  try {
+    vaultPresence = (await api<{ presence: typeof vaultPresence }>("/api/presence")).presence;
+    paintFilePresence();
+  } catch { /* Presence is a convenience; the file list still works without it. */ }
+}
+
+/** Small dots beside each document that someone else has open. */
+function paintFilePresence(): void {
+  for (const button of filesEl.querySelectorAll<HTMLButtonElement>("button[data-path]")) {
+    button.querySelector(".file-presence")?.remove();
+    const people = (vaultPresence[button.dataset.path!] ?? []).filter((p) => p.id !== me.id);
+    if (people.length === 0) continue;
+    const dots = document.createElement("span");
+    dots.className = "file-presence";
+    dots.title = people.map((p) => (p.kind === "agent" ? `${p.name} (agent)` : p.name)).join(", ");
+    for (const person of people.slice(0, 3)) {
+      const dot = document.createElement("i");
+      dot.className = person.kind === "agent" ? "agent" : "";
+      dot.style.background = safeColor(person.color);
+      dots.append(dot);
+    }
+    if (people.length > 3) dots.append(`+${people.length - 3}`);
+    button.querySelector(".name")?.append(dots);
+  }
+}
+
+/** Say why the connection is down once it has been down long enough to matter. */
+function explainConnection(connected: boolean): void {
+  const banner = $("#connection-banner");
+  if (connected) {
+    if (connectionTimer !== null) window.clearTimeout(connectionTimer);
+    connectionTimer = null;
+    banner.hidden = true;
+    return;
+  }
+  if (connectionTimer !== null) return;
+  connectionTimer = window.setTimeout(async () => {
+    connectionTimer = null;
+    if (!offline) return;
+    const problem = await diagnoseConnection(activeShareToken, withShare);
+    if (!offline) return;
+    banner.textContent = problem ? CONNECTION_MESSAGES[problem] : "Reconnecting to the Quire host...";
+    banner.dataset.problem = problem ?? "reconnecting";
+    banner.hidden = false;
+  }, 1500);
+}
+
+async function refreshTasks(): Promise<void> {
+  try {
+    const owner = taskFilter === "mine" ? `?owner=${encodeURIComponent(myHandle())}` : "";
+    tasks = (await api<{ tasks: VaultTask[] }>(`/api/tasks${owner}`)).tasks;
+  } catch { tasks = []; }
+  renderTeam();
+}
+
+async function refreshActivity(): Promise<void> {
+  try {
+    const scope = activityScope === "doc" && current ? `&doc=${encodeURIComponent(current)}` : "";
+    activity = (await api<{ events: ActivityEvent[] }>(`/api/activity?limit=30${scope}`)).events;
+  } catch { activity = []; }
+  renderTeam();
+}
+
+async function toggleTask(task: VaultTask, done: boolean): Promise<void> {
+  if (!me.chosen && !(await chooseName("Choose the name your teammates will see next to this change."))) {
+    await refreshTasks();
+    return;
+  }
+  const res = await fetch(withShare("/api/tasks"), {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: task.path, line: task.line, source: task.source, done, actor: { id: me.id, name: me.name, color: me.color } }),
+  }).catch(() => null);
+  if (!res?.ok) toast(((await res?.json().catch(() => null)) as { error?: string } | null)?.error ?? "Could not update the task.", true);
+  await refreshTasks();
+}
+
+async function openTask(task: VaultTask): Promise<void> {
+  if (current !== task.path) await open(task.path);
+  if (!view) return;
+  const line = Math.min(task.line, view.state.doc.lines);
+  const { from, to } = view.state.doc.line(line);
+  view.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
+  view.focus();
+}
+
+function renderTeam(): void {
+  const canEdit = shareRole !== "view" && shareRole !== "comment";
+  const open_ = tasks.filter((task) => !task.done);
+  $("#task-count").textContent = String(open_.length);
+  $("#task-filter").replaceChildren(segmented(
+    [{ value: "all", label: "All" }, { value: "mine", label: `@${myHandle()}` }], taskFilter,
+    (value) => { taskFilter = value; void refreshTasks(); },
+  ));
+  $("#tasks").replaceChildren(...renderTasks(open_, {
+    canEdit,
+    onOpen: (task) => void openTask(task),
+    onToggle: (task, done) => void toggleTask(task, done),
+    empty: taskFilter === "mine"
+      ? `Nothing assigned to @${myHandle()}. Tasks are Markdown checkboxes; add @${myHandle()} to one to claim it.`
+      : "No open tasks. Write - [ ] in any document to add one, and @name to assign it.",
+  }));
+  $("#activity-filter").replaceChildren(segmented(
+    [{ value: "doc", label: "This document" }, { value: "vault", label: "Everything" }], activityScope,
+    (value) => { activityScope = value; void refreshActivity(); },
+  ));
+  $("#activity").replaceChildren(...renderActivity(activity, (path) => void open(path), "Nothing recorded yet."));
+}
+
+/** Ask for a display name. Returns false if the person cancelled. */
+function chooseName(reason = "This is the name others see beside your edits and comments. Quire does not verify it."): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.id = "name-dialog";
+    const title = document.createElement("h2");
+    title.textContent = "Your name";
+    const detail = document.createElement("p");
+    detail.textContent = reason;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 40;
+    input.value = me.chosen ? me.name : "";
+    input.setAttribute("aria-label", "Your name");
+    const form = document.createElement("form");
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => dialog.close();
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.textContent = "Save";
+    let saved = false;
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const name = validName(input.value);
+      if (!name) {
+        input.setCustomValidity("Use 1 to 40 characters, without line breaks, |, ` or angle brackets.");
+        input.reportValidity();
+        return;
+      }
+      me.name = name;
+      me.chosen = true;
+      saveIdentity(me);
+      applyIdentity();
+      saved = true;
+      dialog.close();
+    };
+    input.oninput = () => input.setCustomValidity("");
+    form.append(cancel, save);
+    dialog.onclose = () => { dialog.remove(); resolve(saved); };
+    dialog.append(title, detail, input, form);
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+function applyIdentity(): void {
+  $("#me-btn").textContent = me.chosen ? `You: ${me.name}` : "Set your name";
+  $("#me-btn").classList.toggle("unset", !me.chosen);
+  if (doc && ytext && provider) {
+    if (shareRole !== "view") registerLocalAuthor(doc, me.id, me.name, me.color);
+    configureSuggesting(ytext, { id: me.id, name: me.name, color: me.color, kind: "human" });
+    provider.awareness.setLocalStateField("user", { id: me.id, name: me.name, color: me.color, kind: me.kind });
+  }
+  renderPresence();
+  if (taskFilter === "mine") void refreshTasks();
+  else renderTeam();
+}
+
 let revertHistory: RevertSummary[] = [];
 /** Stays on screen until dismissed: an unknown outcome outlives any toast. */
 let revertNotice: string | null = null;
@@ -131,6 +468,7 @@ function confirmRevert(action: "revert" | "restore", agentName: string): Promise
     input.required = true;
     input.minLength = 2;
     input.maxLength = 80;
+    input.value = me.chosen ? me.name : "";
     label.append(input);
     const form = document.createElement("form");
     const cancel = document.createElement("button");
@@ -299,6 +637,7 @@ function renderFiles(files: string[], hits?: Map<string, string>): void {
   const renderFile = (path: string, label: string): HTMLButtonElement => {
     const button = document.createElement("button");
     button.title = path;
+    button.dataset.path = path;
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = label;
@@ -348,6 +687,7 @@ function renderFiles(files: string[], hits?: Map<string, string>): void {
     empty.textContent = t(hits ? "No matching documents." : "No Markdown files.");
     filesEl.append(empty);
   }
+  paintFilePresence();
 }
 
 function renderBacklinks(): void {
@@ -667,8 +1007,8 @@ function renderProvenance(panel: HTMLElement, summary: ProvenanceSummary): void 
 }
 
 const colourFor = (author: { authorId: string; kind: string }): string =>
-  authorRegistry.get(author.authorId)?.color ??
-  (author.kind === "agent" ? "var(--gold)" : author.kind === "human" ? "var(--iris)" : "var(--muted)");
+  safeColor(authorRegistry.get(author.authorId)?.color,
+    author.kind === "agent" ? "var(--gold)" : author.kind === "human" ? "var(--iris)" : "var(--muted)");
 
 async function startReplay(): Promise<void> {
   if (!current) return;
@@ -803,12 +1143,24 @@ function renderPresence(): void {
 
   presenceEl.replaceChildren(
     ...[...seen.entries()].map(([clientId, user]) => {
-      const el = document.createElement("div");
+      const self = clientId === doc?.clientID;
+      const el = document.createElement(self ? "div" : "button");
       el.className = user.kind === "agent" ? "avatar agent" : "avatar";
-      el.style.background = user.color;
+      el.style.background = safeColor(user.color);
       el.textContent = user.kind === "agent" ? "AI" : user.name.slice(0, 1);
       const mcpRead = (provider?.awareness.getStates().get(clientId) as { mcpRead?: boolean } | undefined)?.mcpRead === true;
-      el.title = user.kind === "agent" ? `${user.name} (${t(mcpRead ? "MCP read completed" : "agent")})` : user.name;
+      const label = user.kind === "agent" ? `${user.name} (${t(mcpRead ? "MCP read completed" : "agent")})` : user.name;
+      const id = (user as { id?: string }).id;
+      if (self) {
+        el.title = `${label} (you)`;
+      } else if (id) {
+        el.title = `${label}. Click to follow.`;
+        el.setAttribute("aria-label", `Follow ${user.name}`);
+        el.setAttribute("aria-pressed", String(following?.id === id));
+        el.onclick = () => (following?.id === id ? stopFollowing() : startFollowing(id, user.name));
+      } else {
+        el.title = label;
+      }
       return el;
     }),
   );
@@ -833,7 +1185,7 @@ function renderRail(): void {
       ...suggestions.map((s) => {
         const card = document.createElement("div");
         card.className = "card";
-        card.style.setProperty("--who", s.color);
+        card.style.setProperty("--who", safeColor(s.color));
         const who = document.createElement("div");
         who.className = "who";
         who.append(document.createTextNode(`${s.authorName} ${t("proposes")}`));
@@ -1079,10 +1431,12 @@ async function open(path: string): Promise<void> {
   void persistence?.destroy();
   doc?.destroy();
 
+  if (following && !followNavigating) stopFollowing();
   current = path;
   revertHistory = [];
   revertNotice = null;
   void refreshReverts(path);
+  if (activityScope === "doc") void refreshActivity();
   conversationPanel.render(null, null);
   void refreshConversation();
   doc = new Y.Doc();
@@ -1100,16 +1454,30 @@ async function open(path: string): Promise<void> {
   // without -- a server round trip.
   persistence = new IndexeddbPersistence(`quire:${epoch}:${path}`, doc);
 
+  disconnectedText = null;
   const nextProvider = new SyncProvider(url.toString(), doc, (connected) => {
     if (provider !== nextProvider) return;
     offline = !connected;
+    if (!connected && disconnectedText === null && ytext) disconnectedText = ytext.toString();
     setStatus(connected ? "live" : "offline", connected);
-  });
+    explainConnection(connected);
+  }, () => carryAcrossRestart(path), (message) => void resyncAfterRefusal(path, message));
+  // Same host, same lineage: the sync merged everything, so there is nothing to carry.
+  nextProvider.onSynced = () => { if (provider === nextProvider) disconnectedText = null; };
   provider = nextProvider;
-  registerLocalAuthor(doc, me.id, me.name, me.color);
+  void applyCarriedText(path, nextProvider);
+  // A view link may not write to the document at all; the host would refuse it, and a
+  // refusal makes the page start again from the host's copy.
+  if (shareRole !== "view") registerLocalAuthor(doc, me.id, me.name, me.color);
   configureSuggesting(ytext, { id: me.id, name: me.name, color: me.color, kind: "human" });
-  nextProvider.awareness.setLocalStateField("user", { name: me.name, color: me.color, kind: me.kind });
-  nextProvider.awareness.on("change", () => { renderPresence(); renderRail(); });
+  nextProvider.awareness.setLocalStateField("user", { id: me.id, name: me.name, color: me.color, kind: me.kind });
+  nextProvider.awareness.on("change", () => {
+    // A provider being torn down still reports its peers leaving. Acting on that would
+    // re-enter open() from inside open(), which is how following once opened sockets
+    // until the browser refused to make more.
+    if (provider !== nextProvider) return;
+    renderPresence(); renderRail(); followTick();
+  });
   comments.yarray.observeDeep(renderRail);
 
   view = new EditorView({
@@ -1132,6 +1500,10 @@ async function open(path: string): Promise<void> {
         attributionTheme,
         attributionExtension(ytext, renderRail),
         EditorView.updateListener.of((u) => {
+          // Clicking or typing means this person wants their own view back.
+          if (following && u.transactions.some((tr) => tr.isUserEvent("select") || tr.isUserEvent("input") || tr.isUserEvent("delete"))) {
+            stopFollowing();
+          }
           if (u.docChanged) void paintPreview();
           if (u.selectionSet || u.docChanged) {
             const sel = u.state.selection.main;
@@ -1729,8 +2101,21 @@ async function boot(): Promise<void> {
   // Push, not poll: a file an agent or the registry just created should appear at once.
   const events = new EventSource(withShare("/api/events"));
   events.onmessage = (message) => {
-    const data = JSON.parse(message.data) as { kind: string; files: string[]; path?: string };
+    const data = JSON.parse(message.data) as {
+      kind: string; files: string[]; path?: string; paths?: string[]; presence?: typeof vaultPresence;
+    };
     if (data.kind === "conversation") { if (data.path === current) void refreshConversation(); return; }
+    if (data.kind === "presence" && data.presence) {
+      vaultPresence = data.presence;
+      paintFilePresence();
+      if (following) followTick();
+      return;
+    }
+    if (data.kind === "activity") {
+      void refreshTasks();
+      if (activityScope === "vault" || (current && data.paths?.includes(current))) void refreshActivity();
+      return;
+    }
     if (data.kind !== "files") return;
     const changed = data.files.join("\u0000") !== allFiles.join("\u0000");
     if (!changed) return;
@@ -1740,8 +2125,18 @@ async function boot(): Promise<void> {
     void refreshLinks().catch(() => {});
   };
 
+  void refreshPresence();
+  void refreshTasks();
+  void refreshActivity();
+  // Relative times ("2 min ago") go stale on their own.
+  window.setInterval(() => renderTeam(), 30_000);
+
   onColorSchemeChange(() => void paintPreview());
   setInterval(() => void refreshConversation(), 5000);
 }
+
+$("#me-btn").onclick = () => void chooseName();
+$("#follow-stop").onclick = () => stopFollowing();
+applyIdentity();
 
 await boot();
