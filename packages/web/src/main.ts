@@ -34,6 +34,8 @@ import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
 import { onColorSchemeChange, renderPreview } from "./preview.js";
 import { SyncProvider } from "./provider.js";
+import { applyExternalChange } from "@quire/bridge/diff";
+import fastDiff from "fast-diff";
 import {
   CommentStore,
   acceptSuggestion,
@@ -94,6 +96,87 @@ interface RevertSummary {
   restoredAt: number | null;
   chars: number;
 }
+/**
+ * The document as it stood when the connection dropped.
+ *
+ * If the host restarts while someone is typing, their copy belongs to a lineage the new host
+ * does not share and merging it would double the document. What they typed since this point
+ * is carried across instead, as a three-way merge onto the host's fresh copy.
+ */
+let disconnectedText: string | null = null;
+const CARRY_KEY = "quire:carry";
+let resyncing: string | null = null;
+let recentResyncs: number[] = [];
+
+function carryAcrossRestart(path: string): void {
+  const local = ytext?.toString() ?? null;
+  if (local !== null && disconnectedText !== null && local !== disconnectedText) {
+    try {
+      sessionStorage.setItem(CARRY_KEY, JSON.stringify({ path, base: disconnectedText, local, at: Date.now() }));
+    } catch { /* Without storage the reload still happens; only the carried text is lost. */ }
+  }
+  const url = new URL(location.href);
+  url.searchParams.set("doc", path);
+  history.replaceState(history.state, "", url);
+  location.reload();
+}
+
+async function applyCarriedText(path: string, from: SyncProvider): Promise<void> {
+  let carry: { path: string; base: string; local: string; at: number } | null = null;
+  try {
+    carry = JSON.parse(sessionStorage.getItem(CARRY_KEY) ?? "null");
+  } catch { return; }
+  if (!carry || carry.path !== path) return;
+  try { sessionStorage.removeItem(CARRY_KEY); } catch { /* Removal is best effort. */ }
+  if (Date.now() - carry.at > 30 * 60_000) return;
+  await from.synced;
+  if (provider !== from || !view || !ytext) return;
+
+  const scratch = new Y.Doc();
+  const text = scratch.getText("content");
+  text.insert(0, ytext.toString());
+  applyExternalChange(text, carry.base, carry.local);
+  const merged = text.toString();
+  scratch.destroy();
+
+  const before = view.state.doc.toString();
+  if (merged === before) return;
+  // Through the editor, as typing, so the carried words stay attributed to this person.
+  const changes: Array<{ from: number; to?: number; insert?: string }> = [];
+  let position = 0;
+  for (const [op, chunk] of fastDiff(before, merged)) {
+    if (op === fastDiff.EQUAL) position += chunk.length;
+    else if (op === fastDiff.INSERT) changes.push({ from: position, insert: chunk });
+    else { changes.push({ from: position, to: position + chunk.length }); position += chunk.length; }
+  }
+  view.dispatch({ changes });
+  toast("The host restarted. What you typed while it was away has been kept.");
+}
+
+/**
+ * The host refused one of this person's edits.
+ *
+ * Their copy now holds a change the host will never accept, and every later edit depends
+ * on it, so nothing more they type would reach anyone. Start again from the host's copy,
+ * including the offline store that would otherwise bring the refused change straight back.
+ */
+async function resyncAfterRefusal(path: string, message: string): Promise<void> {
+  toast(message, true);
+  const now = Date.now();
+  recentResyncs = recentResyncs.filter((at) => now - at < 10_000);
+  if (resyncing === path || current !== path || recentResyncs.length >= 3) return;
+  recentResyncs.push(now);
+  resyncing = path;
+  try {
+    const stale = persistence;
+    persistence = null;
+    await stale?.clearData();
+    if (current === path) await open(path);
+  } finally {
+    resyncing = null;
+  }
+}
+
 let revertHistory: RevertSummary[] = [];
 /** Stays on screen until dismissed: an unknown outcome outlives any toast. */
 let revertNotice: string | null = null;
@@ -1100,12 +1183,17 @@ async function open(path: string): Promise<void> {
   // without -- a server round trip.
   persistence = new IndexeddbPersistence(`quire:${epoch}:${path}`, doc);
 
+  disconnectedText = null;
   const nextProvider = new SyncProvider(url.toString(), doc, (connected) => {
     if (provider !== nextProvider) return;
     offline = !connected;
+    if (!connected && disconnectedText === null && ytext) disconnectedText = ytext.toString();
     setStatus(connected ? "live" : "offline", connected);
-  });
+  }, () => carryAcrossRestart(path), (message) => void resyncAfterRefusal(path, message));
+  // Same host, same lineage: the sync merged everything, so there is nothing to carry.
+  nextProvider.onSynced = () => { if (provider === nextProvider) disconnectedText = null; };
   provider = nextProvider;
+  void applyCarriedText(path, nextProvider);
   registerLocalAuthor(doc, me.id, me.name, me.color);
   configureSuggesting(ytext, { id: me.id, name: me.name, color: me.color, kind: "human" });
   nextProvider.awareness.setLocalStateField("user", { name: me.name, color: me.color, kind: me.kind });

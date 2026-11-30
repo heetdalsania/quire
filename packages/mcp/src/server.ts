@@ -93,6 +93,13 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       }
     }
     let session = sessions.get(path);
+    if (session && !session.usable) {
+      // A dropped connection or a refused update leaves this copy out of step with the
+      // host. Rejoining from scratch is what keeps a restart from doubling the document.
+      session.close();
+      sessions.delete(path);
+      session = undefined;
+    }
     if (!session) {
       session = new AgentSession(options.serverUrl, path, author, options.shareToken);
       await session.connect();
@@ -108,7 +115,12 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
    * that does not check will happily report success for a write that never landed. That
    * is the worst kind of failure: the agent proceeds believing the document changed.
    */
-  const refusals = (session: AgentSession): string | null => {
+  const refusals = async (session: AgentSession): Promise<string | null> => {
+    try {
+      await session.confirm();
+    } catch (error) {
+      return (error as Error).message;
+    }
     const notices = session.notices.splice(0);
     return notices.length > 0 ? notices.join(" ") : null;
   };
@@ -231,7 +243,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       }
 
       await session.settle();
-      const refused = refusals(session);
+      const refused = await refusals(session);
       if (refused) return fail(refused);
 
       if (yielded.defer) {
@@ -266,7 +278,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         ...(suggest ? { suggestion: `s_${Date.now().toString(36)}` } : {}),
       });
       await session.settle();
-      const refused = refusals(session);
+      const refused = await refusals(session);
       if (refused) return fail(refused);
       return ok(`Appended ${text.length} characters to ${path}.`);
     }),
@@ -342,7 +354,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         authorName: author.name,
       });
       await session.settle();
-      const refused = refusals(session);
+      const refused = await refusals(session);
       if (refused) return fail(refused);
       return ok(`Comment added to ${path}.`);
     }),
@@ -368,7 +380,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const session = await join(path, false);
       insertAttributed(session.text, 0, content ?? `# ${path.replace(/\.md$/i, "")}\n\n`, author);
       await session.settle();
-      const refused = refusals(session);
+      const refused = await refusals(session);
       if (refused) return fail(refused);
       return ok(`Created ${path}.`);
     }),
@@ -507,7 +519,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           ...(locked_sections ? { lockedSections: locked_sections } : {}),
         });
         await session.settle();
-        const refused = refusals(session);
+        const refused = await refusals(session);
         if (refused) return fail(refused);
         return ok(`Policy for ${path}: ${next.mode}, +${next.maxInserts}/-${next.maxDeletes}, locked: ${next.lockedSections.join(", ") || "none"}`);
       },
@@ -573,7 +585,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         });
         comments.reply(thread_id, note ?? "Proposed a change.", author.id, author.name);
         await session.settle();
-        const refused = refusals(session);
+        const refused = await refusals(session);
         if (refused) return fail(refused);
         return ok(`Proposed ${suggestionId} against ${thread_id}, and replied on the thread.`);
       },

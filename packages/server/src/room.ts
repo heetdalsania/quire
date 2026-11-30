@@ -155,15 +155,15 @@ export class Room {
           // them; only their writes are dropped.
           if (decoding.readVarUint(decoder) === messageYjsSyncStep1) {
             writeSyncStep2(encoder, this.handle.doc, decoding.readVarUint8Array(decoder));
-          } else socket.send(this.notice("This share link is read-only."));
+          } else if (this.wouldChange(message)) socket.send(this.notice("This share link is read-only."));
         } else if (this.roles.get(socket) === "comment" && !this.admitComment(message)) {
           // Comment links are enforced, not merely respected: an update that would touch
           // the prose is dropped, and the holder is told why.
-          socket.send(this.notice("This link allows comments, not edits to the document."));
+          if (this.wouldChange(message)) socket.send(this.notice("This link allows comments, not edits to the document."));
           return;
         } else {
           if (this.appendOnlyLog && !this.admitAppendOnlyLog(message)) {
-            socket.send(this.notice("The iteration log is append-only. Add a new entry at the end; existing entries cannot be changed or removed."));
+            if (this.wouldChange(message)) socket.send(this.notice("The iteration log is append-only. Add a new entry at the end; existing entries cannot be changed or removed."));
             return;
           }
           const budget = this.budgets.get(socket);
@@ -196,6 +196,34 @@ export class Room {
       }
     } catch {
       // A malformed frame from one client must never take the room down.
+    }
+  }
+
+  /**
+   * Whether a sync message carries anything the document does not already have.
+   *
+   * A notice makes the client discard its copy and reload, so it is reserved for real
+   * refusals. Every client answers the server's opening request with an update, usually
+   * empty, and treating that as a refused edit would reload a read-only reader forever.
+   */
+  private wouldChange(message: Uint8Array): boolean {
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return false;
+      const candidate = new Y.Doc();
+      try {
+        Y.applyUpdate(candidate, Y.encodeStateAsUpdate(this.handle.doc));
+        let changed = false;
+        candidate.on("update", () => { changed = true; });
+        Y.applyUpdate(candidate, decoding.readVarUint8Array(decoder));
+        return changed;
+      } finally {
+        candidate.destroy();
+      }
+    } catch {
+      return true;
     }
   }
 
