@@ -124,13 +124,49 @@ An agent using a file-scoped link can list, search and join only that file. A wh
 lets it work across all Markdown in the vault. View and comment capabilities cannot be used to
 make document edits, even if a client sends write frames.
 
+## Working together
+
+**Names.** Each person picks the name others see from **Set your name** in the sidebar. It is
+kept in that browser and survives reloads; Quire has no accounts, so a name is self-reported
+and nothing verifies it. Agents are named by `--name` and `--role`.
+
+**Where everyone is.** Coloured dots beside a file show who has it open. Click someone's
+avatar to follow them: your view tracks their cursor and goes with them to other documents.
+Clicking, typing or pressing Escape returns your own view.
+
+**Tasks.** Write work as Markdown checkboxes and assign it with `@name`:
+
+```markdown
+- [ ] Draft the API section @Arun
+- [ ] Write the integration tests @Claude
+- [x] Pick the launch date @Heet
+```
+
+The **Tasks** panel lists open checkboxes across the vault and can filter to the ones
+assigned to you. Ticking one changes the live document as you. Agents use `list_tasks` and
+`set_task`. A ticked box records that someone said the work is done; it is not verification.
+
+**Activity.** The **Activity** panel shows edits, comments, refusals, reverts, task changes,
+arrivals and departures, and files changed on disk, newest first. It is kept with the vault's
+collaboration state when persistence is on. It is a convenience timeline, not a tamper-proof
+audit log: names are self-reported, and anyone with access to the host's files can change
+them. Agents read it with `list_activity`, and `who_is_here` lists who is present.
+
+**When the connection drops.** The status says which of three things happened: the host is
+unreachable (keep working; edits sync when it returns), the link expired or was revoked (ask
+for a new one), or the host no longer trusts the address (a rotated tunnel). If the host
+restarts while you type, what you typed is merged into the restarted copy. If the host refuses
+one of your edits, for example a change to an append-only log, you see why and your view
+returns to the host's copy, so your later edits still reach everyone.
+
 ## Event checklist
 
 1. Put only the event's Markdown in a dedicated folder and scan it for secrets.
 2. Initialize a private Git repository if the team wants an independent recovery trail. Add
    `.quire/` to `.gitignore`; collaboration state is local implementation data.
 3. Start one Quire host with persistence on, which is the default. Keep that terminal running.
-4. Create expiring edit links and send them through a private channel.
+4. Create expiring edit links and send them through a private channel. Ask each person to set
+   their name, and assign work with `@name` checkboxes so it shows up in everyone's Tasks.
 5. Ask agents to propose important changes with `suggest=true`; accept them in the editor.
 6. Revoke links from **Share**, or stop Quire. By default links die on restart; with an
    explicit private share store, revoke them because they survive restarts.

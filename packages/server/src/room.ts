@@ -22,8 +22,36 @@ const SYNC_STEP_2 = 1;
 const SYNC_UPDATE = 2;
 const ITERATION_LOG = /^## Iteration log[ \t]*$/m;
 
+export interface RoomPerson {
+  clientId: number;
+  /** Stable id the client chose, when it sent one; used to follow someone across documents. */
+  id: string | null;
+  name: string;
+  color: string;
+  kind: "human" | "agent";
+}
+
+export interface RoomActivity {
+  kind: "edit" | "comment" | "joined" | "left" | "refused";
+  actor: string;
+  actorKind: "human" | "agent" | "unknown";
+  via: "browser" | "mcp";
+  detail?: string;
+  inserted?: number;
+  deleted?: number;
+}
+
 /** One collaborative session over a single document. */
 export class Room {
+  /** Called when someone arrives, leaves or renames; cursor movement does not count. */
+  onPresenceChange: () => void = () => {};
+  /** Called for everything the host applied or refused on someone's behalf. */
+  onActivity: (activity: RoomActivity) => void = () => {};
+  private presenceKey = "";
+  /** Who each socket said it was, so leaving and edits can be attributed. */
+  private readonly speakers = new Map<WebSocket, { name: string; kind: "human" | "agent" }>();
+  private readonly agentSockets = new Set<WebSocket>();
+  private updates = 0;
   readonly awareness: Awareness;
   private readonly sockets = new Set<WebSocket>();
   /**
@@ -49,6 +77,7 @@ export class Room {
     this.awareness.setLocalState(null);
 
     handle.doc.on("update", (update: Uint8Array, origin: unknown) => {
+      this.updates++;
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MSG_SYNC);
       writeUpdate(encoder, update);
@@ -75,12 +104,64 @@ export class Room {
         encoding.writeVarUint(encoder, MSG_AWARENESS);
         encoding.writeVarUint8Array(encoder, encodeAwarenessUpdate(this.awareness, changed));
         this.broadcast(encoding.toUint8Array(encoder), null);
+
+        if (owner) {
+          const socket = origin as WebSocket;
+          const user = [...owner]
+            .map((id) => (this.awareness.getStates().get(id) as { user?: { name?: unknown; kind?: unknown } } | undefined)?.user)
+            .find((u) => typeof u?.name === "string" && u.name.trim());
+          if (user && !this.speakers.has(socket)) {
+            const who = { name: String(user.name).slice(0, 80), kind: user.kind === "agent" ? "agent" as const : "human" as const };
+            this.speakers.set(socket, who);
+            this.onActivity({ kind: "joined", actor: who.name, actorKind: who.kind, via: this.via(socket) });
+          } else if (user && this.speakers.has(socket)) {
+            this.speakers.get(socket)!.name = String(user.name).slice(0, 80);
+          }
+        }
+        const key = JSON.stringify(this.people().map((p) => [p.clientId, p.id, p.name, p.color, p.kind]));
+        if (key !== this.presenceKey) {
+          this.presenceKey = key;
+          this.onPresenceChange();
+        }
       },
     );
   }
 
   get size(): number {
     return this.sockets.size;
+  }
+
+  /** Everyone with a visible presence in this document, the host's own agents included. */
+  people(): RoomPerson[] {
+    const out: RoomPerson[] = [];
+    for (const [clientId, state] of this.awareness.getStates()) {
+      const user = (state as { user?: { id?: unknown; name?: unknown; color?: unknown; kind?: unknown } }).user;
+      if (!user || typeof user.name !== "string" || !user.name.trim()) continue;
+      out.push({
+        clientId,
+        id: typeof user.id === "string" ? user.id.slice(0, 64) : null,
+        name: user.name.slice(0, 80),
+        // Colours reach other people's CSS. Anything but a plain colour could make every
+        // viewer's browser fetch a URL of the sender's choosing.
+        color: typeof user.color === "string" && /^(#[0-9a-f]{3,8}|var\(--agent\))$/i.test(user.color) ? user.color : "#888888",
+        kind: user.kind === "agent" ? "agent" : "human",
+      });
+    }
+    return out;
+  }
+
+  private via(socket: WebSocket): "browser" | "mcp" {
+    return this.agentSockets.has(socket) ? "mcp" : "browser";
+  }
+
+  private speaker(socket: WebSocket): { actor: string; actorKind: "human" | "agent" | "unknown"; via: "browser" | "mcp" } {
+    const who = this.speakers.get(socket);
+    return { actor: who?.name ?? "", actorKind: who?.kind ?? "unknown", via: this.via(socket) };
+  }
+
+  private refuse(socket: WebSocket, message: string): void {
+    socket.send(this.notice(message));
+    this.onActivity({ kind: "refused", ...this.speaker(socket), detail: message });
   }
 
   setAgentPresence(name: string | null): void {
@@ -105,7 +186,10 @@ export class Room {
     this.ownedClients.set(socket, new Set());
     this.roles.set(socket, role);
     // Agents get a leash. Humans do not: a person deleting a lot of text meant to.
-    if (isAgent) this.budgets.set(socket, new AgentBudget(readPolicy(this.handle.doc)));
+    if (isAgent) {
+      this.budgets.set(socket, new AgentBudget(readPolicy(this.handle.doc)));
+      this.agentSockets.add(socket);
+    }
 
     // Epoch first, before any sync traffic.
     //
@@ -155,15 +239,15 @@ export class Room {
           // them; only their writes are dropped.
           if (decoding.readVarUint(decoder) === messageYjsSyncStep1) {
             writeSyncStep2(encoder, this.handle.doc, decoding.readVarUint8Array(decoder));
-          } else if (this.wouldChange(message)) socket.send(this.notice("This share link is read-only."));
+          } else if (this.wouldChange(message)) this.refuse(socket, "This share link is read-only.");
         } else if (this.roles.get(socket) === "comment" && !this.admitComment(message)) {
           // Comment links are enforced, not merely respected: an update that would touch
           // the prose is dropped, and the holder is told why.
-          if (this.wouldChange(message)) socket.send(this.notice("This link allows comments, not edits to the document."));
+          if (this.wouldChange(message)) this.refuse(socket, "This link allows comments, not edits to the document.");
           return;
         } else {
           if (this.appendOnlyLog && !this.admitAppendOnlyLog(message)) {
-            if (this.wouldChange(message)) socket.send(this.notice("The iteration log is append-only. Add a new entry at the end; existing entries cannot be changed or removed."));
+            if (this.wouldChange(message)) this.refuse(socket, "The iteration log is append-only. Add a new entry at the end; existing entries cannot be changed or removed.");
             return;
           }
           const budget = this.budgets.get(socket);
@@ -172,13 +256,22 @@ export class Room {
             if (!verdict.allowed) {
               // Tell the agent why, so it can fall back to proposing rather than
               // silently believing its edit landed.
-              socket.send(this.notice(verdict.reason ?? "Refused"));
+              this.refuse(socket, verdict.reason ?? "Refused");
               return;
             }
           }
           const before = budget ? this.handle.getContent() : null;
+          const update = this.updateIn(message);
+          const commentOnly = update ? isCommentOnlyUpdate(update, this.handle.doc) : false;
+          const applied = this.updates;
           // `socket` as origin keeps the update from being echoed to its sender.
           readSyncMessage(decoder, encoder, this.handle.doc, socket);
+          if (update && this.updates !== applied) {
+            const shape = measureUpdate(update);
+            this.onActivity(commentOnly
+              ? { kind: "comment", ...this.speaker(socket) }
+              : { kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
+          }
           if (before !== null) {
             const after = this.handle.getContent();
             if (after !== before) {
@@ -224,6 +317,18 @@ export class Room {
       }
     } catch {
       return true;
+    }
+  }
+
+  /** The CRDT update a sync message carries, if it carries one. */
+  private updateIn(message: Uint8Array): Uint8Array | null {
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      return syncType === SYNC_STEP_2 || syncType === SYNC_UPDATE ? decoding.readVarUint8Array(decoder) : null;
+    } catch {
+      return null;
     }
   }
 
@@ -302,6 +407,10 @@ export class Room {
     this.roles.delete(socket);
     this.budgets.delete(socket);
     if (!this.sockets.delete(socket)) return;
+    const who = this.speakers.get(socket);
+    if (who) this.onActivity({ kind: "left", actor: who.name, actorKind: who.kind, via: this.via(socket) });
+    this.speakers.delete(socket);
+    this.agentSockets.delete(socket);
     const owned = this.ownedClients.get(socket);
     this.ownedClients.delete(socket);
     if (owned && owned.size > 0) {
@@ -317,6 +426,8 @@ export class Room {
   }
 
   destroy(): void {
+    this.speakers.clear();
+    this.agentSockets.clear();
     this.budgets.clear();
     this.roles.clear();
     this.ownedClients.clear();

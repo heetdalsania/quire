@@ -119,6 +119,10 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Suggesting mode** | People get the same suggest mode agents have. Your edits become proposals and stay off disk until accepted |
 | **Share links** | Capability links scoped to a file or the vault, with view / comment / edit. External browser and MCP access requires a capability; scope and role are enforced server-side |
 | **Append-only progress logs** | Start with `--append-only-log Covenant-Progress.md` to protect an existing `## Iteration log` section from edits through Quire while allowing new entries at the end. The vault owner can still change the file directly on disk |
+| **Team presence** | The file list shows who is in each document. Click a teammate's or agent's avatar to follow their cursor, across documents, until you click or type |
+| **Tasks** | Ordinary Markdown checkboxes. `- [ ] Draft the API @Arun` is a task owned by Arun. The Tasks panel lists them across the vault, filters to yours, and ticks them in the live document. Agents get the same list through MCP |
+| **Activity** | What the host observed: edits, comments, refusals, reverts, task changes, people arriving and leaving, and files changed on disk. Names are self-reported; an entry shows a document changed, not that work is correct |
+| **Resilient sessions** | A refused edit, a dropped connection or a host restart no longer strands anyone. Refused writers resync, agents reconnect, and words typed during a restart are merged back. The status explains whether the host is unreachable, a link expired, or an address is no longer trusted |
 | **Reversible agent edits** | Confirm a revert of applied agent insertions, record a self-reported actor, and restore the removed text later. Pending suggestions stay in the separate review flow |
 | **Export** | Markdown, self-contained HTML, plain text, copy-with-formatting for pasting into Docs, and print or save as PDF |
 | **Typography** | Prose and editor typefaces, size, leading, measure, theme, and a focus mode. Display only — never a byte of the file |
@@ -194,8 +198,10 @@ Add this to `.cursor/mcp.json` in the project where Cursor should use Quire:
 Restart or reload the client after adding Quire. The AI client may require its own account or paid
 plan; that is separate from Quire, which remains free and local.
 
-Tools: `list_documents`, `read_document`, `edit_document` (with `suggest`), `append_document`,
-`list_suggestions`, `list_comments`, `add_comment`, `search_vault`.
+Tools include `list_documents`, `read_document`, `edit_document` (with `suggest`), `append_document`,
+`list_suggestions`, `list_comments`, `add_comment`, `search_vault`, and for teams `list_tasks`,
+`set_task`, `list_activity` and `who_is_here`. An agent asked to "pick up anything assigned to
+@Claude" can find those checkboxes, do the work, and tick them as itself.
 
 For a remote teammate's agent, create an edit share link and pass its capability privately as
 `QUIRE_SHARE_TOKEN`; see [Team collaboration](./docs/team-collaboration.md). The agent receives only

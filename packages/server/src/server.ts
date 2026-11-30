@@ -9,9 +9,11 @@ import {
   Vault,
   type VaultOptions,
   buildReplay,
+  insertAttributed,
   knownAuthors,
   replayFrameText,
   readPolicy,
+  registerAuthor,
   summarise,
   writePolicy,
 } from "@quire/bridge";
@@ -40,6 +42,9 @@ import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
 import { searchDocuments, searchVault } from "./search.js";
 import { Room } from "./room.js";
 import { listReverts, restoreAgentEdits, revertAgentEdits } from "./reverts.js";
+import { ActivityLog } from "./activity.js";
+import { locateTask, ownedBy, parseTasks } from "./tasks.js";
+import type { RoomPerson } from "./room.js";
 import { ArtifactConversations, NativeConversationProvider, parseOrigin, type ConversationOrigin, type ConversationProvider } from "@quire/agent";
 
 export interface QuireServerOptions extends VaultOptions {
@@ -93,6 +98,13 @@ export class QuireServer {
   private static readonly MAX_EVENT_STREAMS = 64;
   private roomSweep: NodeJS.Timeout | null = null;
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
+  /** What the host observed happening, newest last. See ActivityLog. */
+  readonly activity: ActivityLog;
+  private presenceTimer: NodeJS.Timeout | null = null;
+  /** Set once close() begins; see there. */
+  private closing = false;
+  private activityTimer: NodeJS.Timeout | null = null;
+  private readonly activityPaths = new Set<string>();
 
   /** Identifies this process's document lineage; see Room.add. */
   readonly epoch = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -111,6 +123,14 @@ export class QuireServer {
     private readonly opts: QuireServerOptions,
   ) {
     this.shares = new ShareRegistry(opts.shareStorePath);
+    this.activity = new ActivityLog(opts.persist === false ? null : join(vault.root, ".quire", "state", "activity.json"));
+    this.activity.onRecord((event) => this.scheduleActivity(event.path));
+    vault.on("doc:rename", ({ from, to }: { from: string; to: string }) => this.activity.rename(from, to));
+    vault.on("doc:change", ({ path, source }: { path: string; source?: string }) => {
+      if (source === "disk") {
+        this.activity.record({ kind: "external", path, actor: "", actorKind: "unknown", via: "filesystem", detail: "Changed on disk outside Quire" });
+      }
+    });
     this.git = opts.git ? new GitSnapshotter(vault, opts.git) : null;
     this.conversations = new ArtifactConversations(vault, opts.conversationProvider ?? new NativeConversationProvider(vault.root), path => this.publish("conversation", { path }));
     vault.on("doc:rename", ({ from, to }: { from: string; to: string }) => {
@@ -216,10 +236,66 @@ export class QuireServer {
           this.pendingAgentEdits.set(editedPath, names);
         },
       );
+      const opened = room;
+      opened.onPresenceChange = () => this.schedulePresence();
+      opened.onActivity = (activity) => this.activity.record({ ...activity, path: opened.handle.path });
       this.rooms.set(path, room);
       this.conversations.attach(room);
     }
     return room;
+  }
+
+  /** Who is in which document, limited to what a share link may see. */
+  presence(scope: string | null = null): Record<string, RoomPerson[]> {
+    const out: Record<string, RoomPerson[]> = {};
+    for (const [path, room] of this.rooms) {
+      if (scope && path !== scope) continue;
+      const people = room.people();
+      if (people.length > 0) out[path] = people;
+    }
+    return out;
+  }
+
+  /**
+   * Tell clients there is new activity, at most once a second.
+   *
+   * Edits coalesce into one entry per person per minute, but each keystroke still updates
+   * that entry; announcing every one would send a message per keystroke to everyone. A
+   * link scoped to one document only hears about that document.
+   */
+  private scheduleActivity(path: string): void {
+    this.activityPaths.add(path);
+    if (this.activityTimer) return;
+    this.activityTimer = setTimeout(() => {
+      this.activityTimer = null;
+      const paths = [...this.activityPaths];
+      this.activityPaths.clear();
+      for (const [stream, scope] of this.eventStreams) {
+        if (scope && !paths.includes(scope)) continue;
+        try {
+          stream.write(`data: ${JSON.stringify({ kind: "activity", files: scope ? [scope] : this.vault.list(), paths: scope ? [scope] : paths })}\n\n`);
+        } catch {
+          this.eventStreams.delete(stream);
+        }
+      }
+    }, 1000);
+    this.activityTimer.unref?.();
+  }
+
+  /** Presence changes come in bursts (a tab reconnecting touches several); send one update. */
+  private schedulePresence(): void {
+    if (this.presenceTimer) return;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      for (const [stream, scope] of this.eventStreams) {
+        try {
+          stream.write(`data: ${JSON.stringify({ kind: "presence", files: scope ? this.vault.list().filter((p) => p === scope) : this.vault.list(), presence: this.presence(scope) })}\n\n`);
+        } catch {
+          this.eventStreams.delete(stream);
+        }
+      }
+    }, 150);
+    this.presenceTimer.unref?.();
   }
 
   private recordAgentEdits(path: string): void {
@@ -268,6 +344,7 @@ export class QuireServer {
         socket.destroy();
       };
 
+      if (this.closing) return reject("503 Service Unavailable");
       if (!isRequestAllowed(req, { allowedHosts: this.opts.allowedHosts ?? [] })) {
         return reject("403 Forbidden");
       }
@@ -299,6 +376,11 @@ export class QuireServer {
   }
 
   private async onRequest(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+    if (this.closing) {
+      res.writeHead(503, { "content-type": "text/plain; charset=utf-8", connection: "close", "retry-after": "2" });
+      res.end("Quire is shutting down.");
+      return;
+    }
     if (!isRequestAllowed(req, { allowedHosts: this.opts.allowedHosts ?? [] })) {
       res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
       res.end("Forbidden: this Quire server only answers its own origin.");
@@ -347,6 +429,79 @@ export class QuireServer {
       return share?.path ? files.filter((path) => path === share.path) : files;
     };
 
+    if (url.pathname === "/api/presence" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      return json({ presence: this.presence(share?.path ?? null) });
+    }
+
+    if (url.pathname === "/api/activity" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      const doc = url.searchParams.get("doc");
+      if (doc && !isSafeDocPath(doc)) return json({ error: "Invalid document path" }, 400);
+      if (doc && !allows(doc)) return;
+      return json({
+        events: this.activity.list({
+          path: doc, paths: share?.path ? [share.path] : null, limit: Number(url.searchParams.get("limit") ?? 100) || 100,
+        }),
+      });
+    }
+
+    if (url.pathname === "/api/tasks" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      const owner = url.searchParams.get("owner");
+      const state = url.searchParams.get("state") ?? "open";
+      const tasks = visibleFiles()
+        .flatMap((path) => parseTasks(path, this.vault.getDoc(path).getContent()))
+        .filter((task) => state === "all" || (state === "done" ? task.done : !task.done))
+        .filter((task) => !owner || ownedBy(task, owner));
+      return json({ tasks: tasks.slice(0, 1000), truncated: tasks.length > 1000 });
+    }
+
+    if (url.pathname === "/api/tasks" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!owner && share?.role !== "edit") return json({ error: "An Edit link is required to change tasks" }, 403);
+      try {
+        const input = JSON.parse(await readBody(req, 8192)) as {
+          path?: unknown; line?: unknown; source?: unknown; done?: unknown; actor?: { id?: unknown; name?: unknown; color?: unknown };
+        };
+        if (typeof input.path !== "string" || !isSafeDocPath(input.path)) return json({ error: "Invalid document path" }, 400);
+        if (!allows(input.path)) return;
+        if (!this.vault.list().includes(input.path)) return json({ error: "Document not found" }, 404);
+        if (typeof input.source !== "string" || typeof input.line !== "number" || typeof input.done !== "boolean") {
+          return json({ error: "Invalid task" }, 400);
+        }
+        const actorId = typeof input.actor?.id === "string" && /^u_[a-z0-9]{4,24}$/.test(input.actor.id) ? input.actor.id : null;
+        const actorName = typeof input.actor?.name === "string" ? input.actor.name.trim() : "";
+        if (!actorId || !/^[^\r\n|`\x00-\x1f]{1,40}$/.test(actorName)) return json({ error: "Set your name before changing tasks" }, 400);
+        const handle = this.vault.getDoc(input.path);
+        const markdown = handle.text.toString();
+        const found = locateTask(markdown, input.line, input.source);
+        if (!found) return json({ error: "That task has changed since the list was loaded. Refresh and try again." }, 409);
+        if (found.done === input.done) return json({ ok: true, unchanged: true });
+        if (this.opts.appendOnlyLogs?.includes(input.path)) {
+          const log = markdown.search(/^## Iteration log[ \t]*$/m);
+          if (log !== -1 && found.offset > log) return json({ error: "The iteration log is append-only" }, 409);
+        }
+        const author = {
+          id: actorId, name: actorName, kind: "human" as const,
+          color: typeof input.actor?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.actor.color) ? input.actor.color : "#3b5bdb",
+        };
+        registerAuthor(handle.doc, author);
+        handle.doc.transact(() => {
+          handle.text.delete(found.offset, 1);
+          insertAttributed(handle.text, found.offset, input.done ? "x" : " ", author);
+        }, `author:${author.id}`);
+        this.activity.record({
+          kind: "task", path: input.path, actor: actorName, actorKind: "human", via: "browser",
+          detail: `${input.done ? "Completed" : "Reopened"}: ${input.source.replace(/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+/, "").slice(0, 120)}`,
+        });
+        await this.vault.persistDocumentNow(input.path);
+        return json({ ok: true });
+      } catch (error) {
+        return json({ error: error instanceof SyntaxError ? "Invalid request body" : (error as Error).message }, 400);
+      }
+    }
+
     if (url.pathname === "/api/reverts") {
       res.setHeader("Cache-Control", "no-store");
       const path = req.method === "GET" ? url.searchParams.get("doc") : null;
@@ -377,6 +532,7 @@ export class QuireServer {
           const record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart);
           mutated = true;
           this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);
+          this.activity.record({ kind: "revert", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Reverted ${record.chars} characters by ${agent.name}`, deleted: record.chars });
           await this.vault.persistDocumentNow(input.doc);
           if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
           return json({ record });
@@ -386,6 +542,7 @@ export class QuireServer {
           const record = restoreAgentEdits(handle, input.id, actor, protectedStart);
           mutated = true;
           this.appendRevertAudit(actor, "RESTORE", input.doc, record.agentName, record.chars, record.id);
+          this.activity.record({ kind: "restore", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Restored ${record.chars} characters by ${record.agentName}`, inserted: record.chars });
           await this.vault.persistDocumentNow(input.doc);
           if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
           return json({ record });
@@ -875,18 +1032,31 @@ export class QuireServer {
   }
 
   async close(): Promise<void> {
+    if (this.presenceTimer) clearTimeout(this.presenceTimer);
+    if (this.activityTimer) clearTimeout(this.activityTimer);
+    this.activity.flush();
     if (this.roomSweep) clearInterval(this.roomSweep);
     this.roomSweep = null;
+    // From here on nothing new is served. Browsers reconnect their event stream and
+    // sockets the moment the old ones end, often over a connection the server has already
+    // accepted, and each of those would hold shutdown open: Ctrl+C on a host with
+    // teammates' tabs open waited half a minute, or for good.
+    this.closing = true;
     await this.conversations.close();
     for (const stream of this.eventStreams.keys()) stream.end();
     this.eventStreams.clear();
     this.git?.stop();
     for (const room of this.rooms.values()) room.destroy();
     this.rooms.clear();
+    for (const client of this.wss?.clients ?? []) client.terminate();
     this.wss?.close();
     await new Promise<void>((resolve) => {
       if (!this.http) return resolve();
-      this.http.close(() => resolve());
+      const http = this.http;
+      http.close(() => resolve());
+      http.closeIdleConnections();
+      // Anything still open after a moment is a request that arrived as we were closing.
+      setTimeout(() => http.closeAllConnections(), 500).unref();
     });
     await this.vault.close();
   }

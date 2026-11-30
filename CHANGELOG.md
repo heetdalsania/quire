@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Several people at once
+
+- Resync a browser whose edit the host refused. Yjs needs a client's updates in order, so a
+  single refusal, from an append-only log, a comment link or a view link, previously stranded
+  every later edit from that person: they kept typing text nobody else saw and that never
+  reached disk. Hosts now report only refusals that would have changed something.
+- Reconnect agents instead of reporting success into a closed socket. `quire-mcp` held one
+  session per document for its whole life, so after a host restart or tunnel drop every write
+  vanished while the tool said it succeeded. Writes are now confirmed by a round trip rather
+  than a fixed delay, and a refused session is replaced.
+- Keep words typed while the host restarts, merged into the restarted copy and still
+  attributed to their author.
+- Show reconnecting collaborators again immediately instead of after fifteen seconds, and stop
+  every client echoing every cursor move back to the host.
+- Shut down promptly with teammates connected. Browsers reconnecting during shutdown held it
+  open for about half a minute; the host now refuses new arrivals while closing.
+
+### Team features
+
+- Choose a display name that persists across reloads, with a stable identity so attribution
+  and following survive renames. Names are self-reported.
+- See who is in each document from the file list, and follow a teammate or agent across
+  documents.
+- Tasks from ordinary Markdown checkboxes with `@owner` mentions, listed across the vault and
+  tickable in the live document. MCP tools `list_tasks` and `set_task`.
+- An activity timeline of what the host observed, persisted with collaboration state, with
+  self-reported names marked as such. MCP tools `list_activity` and `who_is_here`.
+- Explain a dropped connection: host unreachable, link expired or revoked, or address no
+  longer trusted.
+
 ## 0.1.0-beta.6 - 2026-11-06
 
 ### Security

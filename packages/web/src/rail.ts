@@ -95,7 +95,13 @@ export function readAuthors(doc: Y.Doc): Record<string, { name: string; color: s
 }
 
 export function registerLocalAuthor(doc: Y.Doc, id: string, name: string, color: string): void {
-  registerAuthor(doc, { id, name, color, kind: "human" });
+  // Unlike registerAuthor this also renames: a person who picks a name after typing should
+  // see their earlier text carry it too.
+  const authors = doc.getMap<{ name: string; color: string; kind: string }>("authors");
+  const known = authors.get(id);
+  if (known && known.name === name && known.color === color) return;
+  if (!known) return registerAuthor(doc, { id, name, color, kind: "human" });
+  doc.transact(() => authors.set(id, { name, color, kind: "human" }), "authors");
 }
 
 export function committedTextOf(text: Y.Text): string {

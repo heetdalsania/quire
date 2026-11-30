@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { type ActivityEvent, type VaultTask, locateTask } from "@quire/server";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
@@ -656,6 +657,107 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const body = (await res.json()) as { results: Array<{ path: string; line: number; text: string }> };
       if (body.results.length === 0) return ok("No matches.");
       return ok(body.results.map((r) => `${r.path}:${r.line}: ${r.text}`).join("\n"));
+    }),
+  );
+
+  const api = async <T>(path: string, params: Record<string, string | undefined> = {}): Promise<T> => {
+    const url = new URL(path, options.serverUrl);
+    for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
+    if (options.shareToken) url.searchParams.set("share", options.shareToken);
+    const res = await fetch(url);
+    const body = (await res.json()) as T & { error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Quire host returned ${res.status}`);
+    return body;
+  };
+
+  server.registerTool(
+    "list_tasks",
+    {
+      title: "List tasks",
+      description:
+        "Markdown checkboxes across the vault, such as `- [ ] Draft the API @Claude`. An @name " +
+        "marks an owner. Filter by owner to find work assigned to you. Returns path:line and " +
+        "the exact line, which set_task needs.",
+      inputSchema: {
+        owner: z.string().optional().describe("Owner name without @, e.g. Claude"),
+        state: z.enum(["open", "done", "all"]).optional(),
+      },
+    },
+    guard(async ({ owner, state }: { owner?: string | undefined; state?: "open" | "done" | "all" | undefined }) => {
+      const body = await api<{ tasks: VaultTask[]; truncated: boolean }>("/api/tasks", { owner, state: state ?? "open" });
+      if (body.tasks.length === 0) return ok(owner ? `No ${state ?? "open"} tasks for @${owner}.` : `No ${state ?? "open"} tasks.`);
+      const lines = body.tasks.map((t) => `${t.path}:${t.line}: ${t.source.trim()}`);
+      return ok(lines.join("\n") + (body.truncated ? "\n(more tasks were not listed)" : ""));
+    }),
+  );
+
+  server.registerTool(
+    "set_task",
+    {
+      title: "Tick or untick a task",
+      description:
+        "Mark a Markdown checkbox done or open, as yourself, in the live document. Pass the " +
+        "path, line and exact line text from list_tasks. If the task has moved or changed, " +
+        "nothing is changed and you are told to list again. Ticking a box records that you " +
+        "say the work is done; it does not verify it.",
+      inputSchema: {
+        path: z.string(),
+        line: z.number().int().positive(),
+        task: z.string().describe("The exact line text returned by list_tasks"),
+        done: z.boolean(),
+      },
+    },
+    guard(async ({ path, line, task, done }: { path: string; line: number; task: string; done: boolean }) => {
+      const session = await join(path);
+      const found = locateTask(session.text.toString(), line, task.replace(/\s+$/, ""));
+      if (!found) return fail(`That task is no longer at ${path}:${line} as written. Call list_tasks again.`);
+      if (found.done === done) return ok(`Already ${done ? "done" : "open"}.`);
+      const runId = session.beginRun("set_task", null, model);
+      session.doc.transact(() => {
+        session.text.delete(found.offset, 1);
+      }, `author:${author.id}`);
+      insertAttributed(session.text, found.offset, done ? "x" : " ", author, { run: runId });
+      await session.settle();
+      const refused = await refusals(session);
+      if (refused) return fail(refused);
+      return ok(`${done ? "Completed" : "Reopened"} ${path}:${line}.`);
+    }),
+  );
+
+  server.registerTool(
+    "list_activity",
+    {
+      title: "Recent activity",
+      description:
+        "What the Quire host observed recently: edits, comments, refusals, reverts, task changes, " +
+        "people arriving and leaving, and files changed outside Quire. Names are self-reported, " +
+        "not verified identities. An edit entry shows the document changed, not that work is correct.",
+      inputSchema: { path: z.string().optional(), limit: z.number().int().positive().max(200).optional() },
+    },
+    guard(async ({ path, limit }: { path?: string | undefined; limit?: number | undefined }) => {
+      const body = await api<{ events: ActivityEvent[] }>("/api/activity", { doc: path, limit: String(limit ?? 30) });
+      if (body.events.length === 0) return ok("No recorded activity.");
+      return ok(body.events.map((e) => {
+        const when = new Date(e.at).toISOString().replace("T", " ").slice(0, 16);
+        const who = e.actor ? `${e.actor} (${e.actorKind}, via ${e.via})` : `via ${e.via}`;
+        const size = e.kind === "edit" ? ` +${e.inserted ?? 0}/-${e.deleted ?? 0}` : "";
+        return `${when} UTC ${e.kind} ${e.path} ${who}${size}${e.detail ? ` - ${e.detail}` : ""}`;
+      }).join("\n"));
+    }),
+  );
+
+  server.registerTool(
+    "who_is_here",
+    {
+      title: "Who is here",
+      description: "People and agents currently present in each document, by their self-reported names.",
+      inputSchema: {},
+    },
+    guard(async () => {
+      const body = await api<{ presence: Record<string, Array<{ name: string; kind: string }>> }>("/api/presence");
+      const entries = Object.entries(body.presence);
+      if (entries.length === 0) return ok("Nobody else is connected.");
+      return ok(entries.map(([path, people]) => `${path}: ${people.map((p) => `${p.name}${p.kind === "agent" ? " (agent)" : ""}`).join(", ")}`).join("\n"));
     }),
   );
 

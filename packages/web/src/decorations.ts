@@ -2,6 +2,7 @@ import { RangeSetBuilder } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type * as Y from "yjs";
 import { ATTR_AUTHOR, ATTR_SUGGEST_DELETE, ATTR_SUGGEST_INSERT } from "@quire/bridge/attribution";
+import { safeColor } from "./team.js";
 
 export interface AuthorStyle {
   name: string;
@@ -46,7 +47,9 @@ export function attributionExtension(text: Y.Text, onChange: () => void) {
       if (showAttribution && author) {
         const known = authorRegistry.get(author);
         classes.push("q-attributed");
-        style.push(`--q-author: ${known?.color ?? "#8a8f98"}`);
+        // The colour comes from the document, which any editor can write. Interpolated into a
+        // style attribute unchecked, "red; background: url(...)" would add declarations.
+        style.push(`--q-author: ${safeColor(known?.color, "#8a8f98")}`);
       }
 
       if (classes.length === 0) continue;

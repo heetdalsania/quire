@@ -153,3 +153,31 @@ describe("many writers on one document", () => {
     await expect.poll(() => onDisk("plan.md"), { timeout: 5000 }).toBe(expected());
   });
 });
+
+describe("team tools", () => {
+  it("finds work assigned to the agent and ticks it off as itself", async () => {
+    await writeFile(join(dir, "tasks.md"), "# Tasks\n\n- [ ] Write tests @Alpha\n- [ ] Design @Heet\n", "utf8");
+    await startServer();
+    const a = await agent("Alpha");
+    const mine = await call(a, "list_tasks", { owner: "alpha" });
+    expect(mine.text).toBe("tasks.md:3: - [ ] Write tests @Alpha");
+
+    const done = await call(a, "set_task", { path: "tasks.md", line: 3, task: "- [ ] Write tests @Alpha", done: true });
+    expect(done.ok, done.text).toBe(true);
+    await expect.poll(() => onDisk("tasks.md")).toContain("- [x] Write tests @Alpha");
+    expect((await call(a, "list_tasks", { owner: "alpha" })).text).toContain("No open tasks for @alpha");
+
+    const stale = await call(a, "set_task", { path: "tasks.md", line: 4, task: "- [ ] Design @Someone", done: true });
+    expect(stale.ok).toBe(false);
+    expect(await onDisk("tasks.md")).toContain("- [ ] Design @Heet");
+  });
+
+  it("shows the agent who else is here and what has happened", async () => {
+    await startServer();
+    const a = await agent("Alpha");
+    const b = await agent("Beta");
+    await call(b, "append_document", { path: "plan.md", text: "\nBeta was here.\n" });
+    await expect.poll(async () => (await call(a, "who_is_here", {})).text).toContain("Beta (agent)");
+    await expect.poll(async () => (await call(a, "list_activity", { path: "plan.md" })).text).toMatch(/edit plan\.md Beta \(agent, via mcp\) \+\d+/);
+  });
+});

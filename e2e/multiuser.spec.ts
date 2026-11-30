@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { QuireServer } from "@quire/server";
  * typed during a host restart that never come back.
  */
 
+const contexts: BrowserContext[] = [];
 let root: string;
 let server: QuireServer;
 let port = 0;
@@ -32,6 +33,9 @@ test.beforeEach(async () => {
   await start();
 });
 test.afterEach(async () => {
+  // Close every extra browser even when a test fails, so no page from this test keeps
+  // reconnecting to a later test that happens to reuse the port.
+  for (const context of contexts.splice(0)) await context.close().catch(() => {});
   await server?.close();
   if (root) await rm(root, { recursive: true, force: true });
 });
@@ -69,6 +73,7 @@ const editorText = (page: Page): Promise<string> =>
 test("a refused edit tells the editor and does not cut them off from the team", async ({ page, browser }) => {
   await openDoc(page, "progress.md");
   const context = await browser.newContext();
+  contexts.push(context);
   const teammate = await context.newPage();
   await openDoc(teammate, "progress.md");
 
@@ -95,6 +100,7 @@ test("a view link reconnecting is not mistaken for a refused edit", async ({ pag
 test("collaborators reappear promptly after a dropped connection", async ({ page, browser }) => {
   await openDoc(page, "plan.md");
   const context = await browser.newContext();
+  contexts.push(context);
   const teammate = await context.newPage();
   await openDoc(teammate, "plan.md");
   await expect(page.locator("#presence .avatar")).toHaveCount(2);
@@ -121,8 +127,30 @@ test("words typed while the host restarts survive the restart", async ({ page, b
   expect(saved.split("Typed during the outage.").length).toBe(2);
 
   const context = await browser.newContext();
+  contexts.push(context);
   const teammate = await context.newPage();
   await openDoc(teammate, "plan.md");
   await expect.poll(() => editorText(teammate)).toContain("Typed during the outage.");
   await context.close();
+});
+
+test("the host shuts down promptly while teammates are reconnecting", async ({ page, browser }) => {
+  await openDoc(page, "plan.md");
+  const context = await browser.newContext();
+  contexts.push(context);
+  const teammate = await context.newPage();
+  await openDoc(teammate, "plan.md");
+  // A restart makes every tab reconnect its socket and event stream at once.
+  await server.close();
+  await start();
+  await expect(page.locator(".status-text")).toHaveText("live", { timeout: 15_000 });
+  await expect(teammate.locator(".status-text")).toHaveText("live", { timeout: 15_000 });
+  for (let i = 0; i < 3; i++) {
+    const started = Date.now();
+    await server.close();
+    // Ctrl+C used to wait half a minute here for connections that arrived mid-shutdown.
+    expect(Date.now() - started).toBeLessThan(3000);
+    await start();
+    await expect(page.locator(".status-text")).toHaveText("live", { timeout: 15_000 });
+  }
 });
