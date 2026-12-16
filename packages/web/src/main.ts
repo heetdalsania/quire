@@ -34,6 +34,7 @@ import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
 import { onColorSchemeChange, renderPreview } from "./preview.js";
 import { SyncProvider } from "./provider.js";
+import { type VersionInfo, openVersions } from "./versions.js";
 import { loadIdentity, saveIdentity, validName } from "./identity.js";
 import {
   type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, renderActivity, renderTasks, safeColor,
@@ -1074,8 +1075,40 @@ $<HTMLButtonElement>("#replay-close").onclick = () => {
   void paintPreview();
 };
 
+/** Like api(), but says what the host said when it refuses. */
+async function ask<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(withShare(path), body === undefined ? undefined : {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }).catch(() => null);
+  const result = (await res?.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!res?.ok || !result) throw new Error(result?.error ?? "Could not reach the Quire host.");
+  return result;
+}
+
+function showVersions(): void {
+  const path = current;
+  if (!path) return;
+  const query = `/api/versions?doc=${encodeURIComponent(path)}`;
+  const named = async (): Promise<string> => {
+    if (!me.chosen && !(await chooseName("Choose the name shown next to this in the activity list."))) throw new Error("Set your name to continue.");
+    return me.name;
+  };
+  openVersions(path, {
+    list: async () => (await ask<{ versions: VersionInfo[] }>(query)).versions,
+    read: (id) => ask(`${query}&id=${encodeURIComponent(id)}`),
+    save: async () => { await ask("/api/versions", { doc: path, action: "save", actor: await named() }); },
+    restore: async (id) => {
+      await ask("/api/versions", { doc: path, action: "restore", id, actor: await named() });
+      toast("Restored. The version you replaced is in the history too.");
+    },
+  });
+}
+
 insightBtn.onclick = () => {
   openMenu(insightBtn, (panel) => {
+    if (shareRole !== "view" && shareRole !== "comment") {
+      panel.append(menuItem("Version history", "see or restore earlier text", showVersions), document.createElement("hr"));
+    }
     panel.append(heading("Provenance"));
     const slot = document.createElement("div");
     panel.append(slot);

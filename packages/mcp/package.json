@@ -20,8 +20,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@quire/bridge": "*",
-    "lib0": "^0.2.119",
-    "ws": "^8.22.0",
+    "lib0": "^0.2.120",
+    "ws": "^8.23.1",
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.33",
     "zod": "^4.6.7",

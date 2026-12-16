@@ -386,9 +386,10 @@ export class Vault extends EventEmitter {
       throw err;
     }
 
+    const previous = handle.lastDiskContent;
     handle.lastDiskContent = content;
     this.scheduleStateSave(relPath);
-    this.emit("doc:written", { path: relPath, bytes: Buffer.byteLength(content) });
+    this.emit("doc:written", { path: relPath, bytes: Buffer.byteLength(content), previous });
   }
 
   // -------------------------------------------------------------- read pipeline
@@ -513,7 +514,9 @@ export class Vault extends EventEmitter {
         return;
       }
 
+      const previous = existing.getContent();
       if (existing.applyFromDisk(content)) {
+        this.emit("doc:external", { path: relPath, previous });
         this.emit("doc:change", { path: relPath, source: "disk" });
       }
       return;
@@ -546,7 +549,9 @@ export class Vault extends EventEmitter {
     // Fast path: this is the echo of our own write, or disk already agrees with us.
     if (content === handle.lastDiskContent && content === handle.getContent()) return;
 
+    const previous = handle.getContent();
     if (handle.applyFromDisk(content)) {
+      this.emit("doc:external", { path: relPath, previous });
       this.emit("doc:change", { path: relPath, source: "disk" });
     }
   }

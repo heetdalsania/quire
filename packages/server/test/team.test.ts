@@ -169,6 +169,19 @@ describe("activity", () => {
     }).toEqual(["Ann/browser/5", "Claude/mcp/12"]);
   });
 
+  it("does not call opening a document a comment, and does record a real one", async () => {
+    const ann = await peer("plan.md", { id: "u_ann001", name: "Ann" });
+    ann.doc.getMap("authors").set("u_ann001", { name: "Ann", color: "#2f9e44", kind: "human" });
+    await new Promise((r) => setTimeout(r, 200));
+    const kinds = async () => (await get<{ events: Array<{ kind: string }> }>("/api/activity?doc=plan.md")).events.map((e) => e.kind);
+    expect(await kinds()).toEqual(["joined"]);
+    const { CommentStore } = await import("@quire/bridge");
+    new CommentStore(ann.doc).add({ text: ann.text, from: 0, to: 4, body: "Why?", authorId: "u_ann001", authorName: "Ann" });
+    await expect.poll(kinds).toEqual(["comment", "joined"]);
+    ann.text.delete(0, 2);
+    await expect.poll(kinds).toEqual(["edit", "comment", "joined"]);
+  });
+
   it("records refusals so a team can see what did not land", async () => {
     const view = await share("view");
     const reader = await peer("plan.md", { id: "u_view01", name: "Reader" }, view);

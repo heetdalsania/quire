@@ -24,7 +24,8 @@ export function applyTextDiff(ytext: Y.Text, next: string): boolean {
     if (op === EQUAL) {
       cursor += chunk.length;
     } else if (op === INSERT) {
-      ytext.insert(cursor, chunk);
+      // No inherited marks: nobody Quire knows wrote this, whoever wrote the text around it.
+      ytext.insert(cursor, chunk, {});
       cursor += chunk.length;
     } else {
       ytext.delete(cursor, chunk.length);
@@ -110,7 +111,7 @@ export function applyExternalChange(ytext: Y.Text, base: string, theirs: string)
       basePos += chunk.length;
     } else if (op === INSERT) {
       const at = clamp(mapPosition(basePos) + shift);
-      ytext.insert(at, chunk);
+      ytext.insert(at, chunk, {});
       shift += chunk.length;
     } else {
       const start = clamp(mapPosition(basePos) + shift);

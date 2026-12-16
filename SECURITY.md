@@ -70,6 +70,11 @@ the vault. That directory is an implementation detail: deleting it loses the col
 layer and nothing else, and your prose is untouched. Add it to `.gitignore` unless you
 deliberately want to share attribution history. `--no-persist` turns it off entirely.
 
+Version history keeps earlier copies of documents as plain Markdown in `.quire/versions/`, with
+owner-only permissions on POSIX and a nested `.gitignore`. Text deleted from a document can
+remain there until it is thinned out; delete the folder to remove it. Reading it through Quire
+requires edit access. `--no-persist` keeps no copies.
+
 ## Known limitations
 
 ### Native Codex handoff

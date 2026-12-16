@@ -269,7 +269,9 @@ export function applyCommittedDiff(
   ops.sort((a, b) => b.at - a.at);
   text.doc?.transact(() => {
     for (const op of ops) {
-      if (op.insert !== undefined) text.insert(op.at, op.insert);
+      // An explicit empty set: left out, the text takes on the marks beside it, and an
+      // outside edit would join a pending suggestion and vanish from the file.
+      if (op.insert !== undefined) text.insert(op.at, op.insert, {});
       else if (op.deleteTo !== undefined) text.delete(op.at, op.deleteTo - op.at);
     }
   });

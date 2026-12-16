@@ -8,6 +8,7 @@ import {
   type GitSnapshotOptions,
   Vault,
   type VaultOptions,
+  applyCommittedDiff,
   buildReplay,
   insertAttributed,
   knownAuthors,
@@ -45,6 +46,8 @@ import { listReverts, restoreAgentEdits, revertAgentEdits } from "./reverts.js";
 import { ActivityLog } from "./activity.js";
 import { locateTask, ownedBy, parseTasks } from "./tasks.js";
 import type { RoomPerson } from "./room.js";
+import { VersionStore } from "./versions.js";
+import fastDiff from "fast-diff";
 import { ArtifactConversations, NativeConversationProvider, parseOrigin, type ConversationOrigin, type ConversationProvider } from "@quire/agent";
 
 export interface QuireServerOptions extends VaultOptions {
@@ -102,6 +105,8 @@ export class QuireServer {
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
+  /** Earlier copies of documents; null when nothing is to be persisted. */
+  readonly versions: VersionStore | null;
   private presenceTimer: NodeJS.Timeout | null = null;
   /** Sockets heard from since the last heartbeat. */
   private readonly answered = new Set<WebSocket>();
@@ -129,6 +134,13 @@ export class QuireServer {
   ) {
     this.shares = new ShareRegistry(opts.shareStorePath);
     this.activity = new ActivityLog(opts.persist === false ? null : join(vault.root, ".quire", "state", "activity.json"));
+    this.versions = opts.persist === false ? null : new VersionStore(vault.root);
+    vault.on("doc:external", ({ path, previous }: { path: string; previous: string }) =>
+      this.keep(() => this.versions?.save(path, previous, "disk")));
+    vault.on("doc:written", ({ path, previous }: { path: string; previous: string | null }) => {
+      if (previous) this.keep(() => this.versions?.afterWrite(path, previous));
+    });
+    vault.on("doc:rename", ({ from, to }: { from: string; to: string }) => this.versions?.rename(from, to));
     this.activity.onRecord((event) => this.scheduleActivity(event.path));
     vault.on("doc:rename", ({ from, to }: { from: string; to: string }) => this.activity.rename(from, to));
     vault.on("doc:change", ({ path, source }: { path: string; source?: string }) => {
@@ -227,12 +239,24 @@ export class QuireServer {
     return this.vault.list().map((path) => ({ path, text: this.vault.getDoc(path).getContent() }));
   }
 
+  /** A full disk must not stop anyone editing, but it should not be a secret either. */
+  private keep(save: () => unknown): void {
+    try {
+      save();
+    } catch (error) {
+      if (!this.versionsFailed) console.error(`  Quire could not keep an earlier version: ${(error as Error).message}`);
+      this.versionsFailed = true;
+    }
+  }
+  private versionsFailed = false;
+
   private room(path: string): Room {
     let room = this.rooms.get(path);
     if (!room) {
       room = new Room(
         this.vault.getDoc(path), this.epoch, this.opts.appendOnlyLogs?.includes(path) ?? false,
         (editedPath, name, before, after) => {
+          this.keep(() => this.versions?.beforeAgent(editedPath, before, after));
           if (!this.opts.agentActivityLog) return;
           // A manual iteration entry is itself the record; do not log the log.
           if (editedPath === this.opts.agentActivityLog && after.startsWith(before)) return;
@@ -521,6 +545,69 @@ export class QuireServer {
       }
     }
 
+    if (url.pathname === "/api/versions") {
+      res.setHeader("Cache-Control", "no-store");
+      // Earlier drafts can hold what someone deleted before sharing, so reading them takes
+      // the same access as changing the document.
+      if (!owner && share?.role !== "edit") return json({ error: "An Edit link is required to see earlier versions" }, 403);
+      const versions = this.versions;
+      if (!versions) return json({ error: "Version history is off while Quire runs with --no-persist" }, 409);
+      let input: { doc?: unknown; action?: unknown; id?: unknown; actor?: unknown } = {
+        doc: url.searchParams.get("doc"), id: url.searchParams.get("id"),
+      };
+      if (req.method === "POST") {
+        try {
+          input = JSON.parse(await readBody(req, 4096)) ?? {};
+        } catch {
+          return json({ error: "Invalid request body" }, 400);
+        }
+      } else if (req.method !== "GET") return json({ error: "Method not allowed" }, 405);
+
+      const path = input.doc;
+      if (typeof path !== "string" || !isSafeDocPath(path)) return json({ error: "Invalid document path" }, 400);
+      if (!allows(path)) return;
+      if (!this.vault.list().includes(path)) return json({ error: "Document not found" }, 404);
+      const handle = this.vault.getDoc(path);
+
+      if (req.method === "GET") {
+        if (!input.id) return json({ versions: versions.list(path) });
+        const content = versions.read(path, String(input.id));
+        return content === null ? json({ error: "That version is no longer kept" }, 404) : json({ content, current: handle.getContent() });
+      }
+
+      const actor = typeof input.actor === "string" ? input.actor.trim() : "";
+      if (!/^[^\r\n|`\x00-\x1f]{1,40}$/.test(actor)) return json({ error: "Set your name first" }, 400);
+      try {
+        if (input.action === "save") {
+          const version = versions.save(path, handle.getContent(), "saved");
+          if (!version) return json({ error: "This document is too large to keep versions of" }, 413);
+          this.activity.record({ kind: "version", path, actor, actorKind: "human", via: "browser", detail: "Saved a version" });
+          return json({ version });
+        }
+        if (input.action !== "restore") return json({ error: "Invalid action" }, 400);
+        const target = versions.read(path, String(input.id ?? ""));
+        if (target === null) return json({ error: "That version is no longer kept" }, 404);
+        const current = handle.getContent();
+        if (this.opts.appendOnlyLogs?.includes(path)) {
+          const log = /^## Iteration log[ \t]*$/m;
+          const from = current.search(log);
+          const at = target.search(log);
+          if (from !== -1 && (at === -1 || !target.slice(at).startsWith(current.slice(from)))) {
+            return json({ error: "This version is missing entries from the append-only log. Copy what you need from it instead." }, 409);
+          }
+        }
+        // Restoring is itself undoable, and merges like any other edit: people typing
+        // elsewhere keep their cursors, and pending suggestions stay pending.
+        if (!versions.save(path, current, "restore")) return json({ error: "This document is too large to restore safely" }, 413);
+        handle.doc.transact(() => applyCommittedDiff(handle.text, target, fastDiff), "version:restore");
+        this.activity.record({ kind: "version", path, actor, actorKind: "human", via: "browser", detail: "Restored an earlier version" });
+        await this.vault.persistDocumentNow(path);
+        return json({ ok: true });
+      } catch (error) {
+        return json({ error: `Could not finish: ${(error as Error).message}` }, 500);
+      }
+    }
+
     if (url.pathname === "/api/reverts") {
       res.setHeader("Cache-Control", "no-store");
       const path = req.method === "GET" ? url.searchParams.get("doc") : null;
@@ -548,6 +635,7 @@ export class QuireServer {
           if (typeof input.agentId !== "string") throw new Error("Invalid agent");
           const agent = knownAuthors(handle.doc)[input.agentId];
           if (!agent || agent.kind !== "agent") throw new Error("Unknown agent");
+          this.keep(() => this.versions?.save(input.doc, handle.getContent(), "revert"));
           const record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart);
           mutated = true;
           this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);

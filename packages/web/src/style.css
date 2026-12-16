@@ -668,12 +668,12 @@ body.focus-mode #preview > * { margin-left: auto; margin-right: auto; }
 .popover .row > label { flex: 1; color: var(--subtle); }
 .popover .row output { width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11.5px; }
 .popover input[type="range"] { width: 108px; accent-color: var(--accent); }
-.popover .seg { display: flex; gap: 2px; padding: 2px; background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--r-sm); }
-.popover .seg button {
+.seg { display: flex; gap: 2px; padding: 2px; background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--r-sm); }
+.seg button {
   flex: 1; border: 0; border-radius: 4px; padding: 4px 6px;
   background: transparent; color: var(--subtle); font-size: 11.5px; font-weight: 540;
 }
-.popover .seg button[aria-pressed="true"] { background: var(--base); color: var(--text); box-shadow: var(--shadow-sm); }
+.seg button[aria-pressed="true"] { background: var(--base); color: var(--text); box-shadow: var(--shadow-sm); }
 .popover .menu-item {
   display: flex; align-items: center; gap: 8px; width: 100%;
   border: 0; border-radius: var(--r-sm); padding: 7px 9px;
@@ -1101,3 +1101,24 @@ button.avatar[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); transf
 #name-dialog input { width: 100%; min-height: 34px; padding: 5px 8px; margin: 12px 0 16px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; }
 #name-dialog form { display: flex; justify-content: end; gap: 8px; }
 #name-dialog button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+
+#versions-dialog { width: min(880px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 24px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--base); color: var(--text); }
+#versions-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+#versions-dialog h2, #name-dialog h2, #revert-dialog h2 { text-transform: none; color: var(--text); }
+#versions-dialog h2 { margin: 0 0 6px; font-size: 18px; letter-spacing: 0; }
+#versions-dialog p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--subtle); }
+.versions-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; height: min(440px, 55vh); }
+.versions-list, .versions-detail { overflow: auto; border: 1px solid var(--rule); border-radius: var(--r-md); }
+.versions-list button { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--rule); background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.versions-list button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.versions-list small { color: var(--subtle); }
+.versions-detail { padding: 10px 12px; font-size: 12.5px; line-height: 1.5; }
+.versions-detail [class^="diff-"] { font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.5em; }
+.diff-added { background: color-mix(in srgb, var(--foam) 18%, transparent); }
+.diff-removed { background: color-mix(in srgb, var(--remove) 16%, transparent); }
+.diff-gap, .diff-same { color: var(--subtle); }
+#versions-dialog .versions-problem { margin: 10px 0 0; color: var(--text); font-weight: 600; }
+.versions-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 14px; }
+.versions-actions button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+.versions-actions button:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 640px) { .versions-body { grid-template-columns: 1fr; grid-template-rows: 130px minmax(0, 1fr); height: 62vh; } }

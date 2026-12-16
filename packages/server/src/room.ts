@@ -53,7 +53,8 @@ export class Room {
   /** Who each socket said it was, so leaving and edits can be attributed. */
   private readonly speakers = new Map<WebSocket, { name: string; kind: "human" | "agent" }>();
   private readonly agentSockets = new Set<WebSocket>();
-  private updates = 0;
+  /** What the latest applied change really did, as the document saw it. */
+  private applied: { update: Uint8Array; text: boolean; comments: boolean } | null = null;
   readonly awareness: Awareness;
   private readonly sockets = new Set<WebSocket>();
   /**
@@ -78,8 +79,13 @@ export class Room {
     this.awareness = new Awareness(handle.doc);
     this.awareness.setLocalState(null);
 
-    handle.doc.on("update", (update: Uint8Array, origin: unknown) => {
-      this.updates++;
+    const comments = handle.doc.getArray("comments");
+    handle.doc.on("update", (update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction) => {
+      this.applied = {
+        update,
+        text: change.changed.has(handle.text as never),
+        comments: change.changedParentTypes.has(comments as never),
+      };
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MSG_SYNC);
       writeUpdate(encoder, update);
@@ -263,17 +269,16 @@ export class Room {
             }
           }
           const before = budget ? this.handle.getContent() : null;
-          const update = this.updateIn(message);
-          const commentOnly = update ? isCommentOnlyUpdate(update, this.handle.doc) : false;
-          const applied = this.updates;
+          this.applied = null;
           // `socket` as origin keeps the update from being echoed to its sender.
           readSyncMessage(decoder, encoder, this.handle.doc, socket);
-          if (update && this.updates !== applied) {
-            const shape = measureUpdate(update);
-            this.onActivity(commentOnly
-              ? { kind: "comment", ...this.speaker(socket) }
-              : { kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
-          }
+          // Judged by what changed, not by what was sent: a page registers its author when it
+          // opens, and a reconnecting one resends every deletion it knows of.
+          const applied = this.applied as { update: Uint8Array; text: boolean; comments: boolean } | null;
+          if (applied?.text) {
+            const shape = measureUpdate(applied.update);
+            this.onActivity({ kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
+          } else if (applied?.comments) this.onActivity({ kind: "comment", ...this.speaker(socket) });
           if (before !== null) {
             const after = this.handle.getContent();
             if (after !== before) {
@@ -323,18 +328,6 @@ export class Room {
       }
     } catch {
       return true;
-    }
-  }
-
-  /** The CRDT update a sync message carries, if it carries one. */
-  private updateIn(message: Uint8Array): Uint8Array | null {
-    try {
-      const decoder = decoding.createDecoder(message);
-      decoding.readVarUint(decoder);
-      const syncType = decoding.readVarUint(decoder);
-      return syncType === SYNC_STEP_2 || syncType === SYNC_UPDATE ? decoding.readVarUint8Array(decoder) : null;
-    } catch {
-      return null;
     }
   }
 

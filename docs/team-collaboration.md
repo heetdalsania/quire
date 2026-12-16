@@ -152,6 +152,14 @@ collaboration state when persistence is on. It is a convenience timeline, not a 
 audit log: names are self-reported, and anyone with access to the host's files can change
 them. Agents read it with `list_activity`, and `who_is_here` lists who is present.
 
+**Getting text back.** Open **Version history** from the clock button. Quire keeps a copy just
+before an agent, another program, a revert or a restore changes a document, and about every ten
+minutes while people write. Everything from the last hour is kept, then one copy an hour for a
+day, then one a day; copies you save yourself are kept longest. They are ordinary Markdown files in
+`.quire/versions/` on the host's computer, so they can contain text someone deleted on purpose:
+delete that folder to remove them. They are not a backup if that computer is lost. View and
+comment links cannot open them.
+
 **When the connection drops.** The status says which of three things happened: the host is
 unreachable (keep working; edits sync when it returns), the link expired or was revoked (ask
 for a new one), or the host no longer trusts the address (a rotated tunnel). If the host
