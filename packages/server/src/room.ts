@@ -18,6 +18,8 @@ const MSG_AWARENESS = 1;
 const MSG_EPOCH = 2;
 /** Server -> client: a human-readable refusal, e.g. an exhausted agent budget. */
 const MSG_NOTICE = 3;
+/** Echoed straight back. Messages are handled in order, so it confirms all before it. */
+const MSG_PING = 4;
 const SYNC_STEP_2 = 1;
 const SYNC_UPDATE = 2;
 const ITERATION_LOG = /^## Iteration log[ \t]*$/m;
@@ -284,6 +286,10 @@ export class Room {
           }
         }
         if (encoding.length(encoder) > 1) socket.send(encoding.toUint8Array(encoder));
+      } else if (type === MSG_PING) {
+        encoding.writeVarUint(encoder, MSG_PING);
+        encoding.writeVarUint(encoder, decoding.readVarUint(decoder));
+        socket.send(encoding.toUint8Array(encoder));
       } else if (type === MSG_AWARENESS) {
         applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), socket);
       }

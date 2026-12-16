@@ -271,6 +271,9 @@ export class Vault extends EventEmitter {
 
   private bind(handle: DocHandle): void {
     handle.doc.on("update", (_update: Uint8Array, origin: unknown) => {
+      // Comments, proposals and agent limits never change the file, so waiting for a file
+      // write to save them meant a restart could forget them -- including a read-only rule.
+      this.scheduleStateSave(handle.path);
       // The loop breaker: never write back something that just came from disk.
       if (origin === DISK_ORIGIN) return;
       this.scheduleWrite(handle.path);

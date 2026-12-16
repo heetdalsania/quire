@@ -78,6 +78,10 @@ export class AgentSession {
       const timer = setTimeout(() => {
         const index = this.confirmations.indexOf(waiter);
         if (index !== -1) this.confirmations.splice(index, 1);
+        // A socket that stopped answering is as gone as a closed one. Give it up, so the
+        // next call rejoins instead of waiting out this same timeout again.
+        this.closed = true;
+        this.ws?.terminate();
         reject(new Error("The Quire host did not confirm the edit in time. Read the document before retrying."));
       }, timeoutMs);
       const waiter = {

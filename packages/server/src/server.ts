@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { type IncomingMessage, type Server, createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
-import { WebSocketServer } from "ws";
+import { type WebSocket, WebSocketServer } from "ws";
 import {
   GitSnapshotter,
   type GitSnapshotOptions,
@@ -52,6 +52,8 @@ export interface QuireServerOptions extends VaultOptions {
   host?: string;
   /** Directory containing the built web client. */
   webRoot?: string;
+  /** How often to check that connected sockets are still there. Default 30 seconds. */
+  heartbeatMs?: number;
   /** Periodic git snapshots. Disabled when the vault is not a git repository. */
   git?: GitSnapshotOptions | false;
   /**
@@ -101,6 +103,9 @@ export class QuireServer {
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
   private presenceTimer: NodeJS.Timeout | null = null;
+  /** Sockets heard from since the last heartbeat. */
+  private readonly answered = new Set<WebSocket>();
+  private heartbeat: NodeJS.Timeout | null = null;
   /** Set once close() begins; see there. */
   private closing = false;
   private activityTimer: NodeJS.Timeout | null = null;
@@ -363,11 +368,25 @@ export class QuireServer {
       const role = share?.role ?? "edit";
 
       const isAgent = url.searchParams.get("kind") === "agent";
-      wss.handleUpgrade(req, socket, head, (ws) => this.room(path).add(ws, role, isAgent));
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        this.answered.add(ws);
+        ws.on("pong", () => this.answered.add(ws));
+        ws.on("close", () => this.answered.delete(ws));
+        this.room(path).add(ws, role, isAgent);
+      });
     });
 
     this.http = http;
     this.wss = wss;
+    // A laptop that slept or a tunnel that died leaves its socket open here, and its owner's
+    // cursor on everyone's screen. Two missed beats and it is gone.
+    this.heartbeat = setInterval(() => {
+      for (const client of wss.clients) {
+        if (!this.answered.delete(client)) client.terminate();
+        else client.ping();
+      }
+    }, this.opts.heartbeatMs ?? 30_000);
+    this.heartbeat.unref?.();
 
     await new Promise<void>((resolve, reject) => {
       http.once("error", reject);
@@ -1035,6 +1054,7 @@ export class QuireServer {
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
     if (this.activityTimer) clearTimeout(this.activityTimer);
     this.activity.flush();
+    if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.roomSweep) clearInterval(this.roomSweep);
     this.roomSweep = null;
     // From here on nothing new is served. Browsers reconnect their event stream and

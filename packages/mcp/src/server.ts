@@ -94,6 +94,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       }
     }
     let session = sessions.get(path);
+    // Reading from a connection that died quietly returns old text as if it were current.
+    if (session?.usable) await session.confirm().catch(() => {});
     if (session && !session.usable) {
       // A dropped connection or a refused update leaves this copy out of step with the
       // host. Rejoining from scratch is what keeps a restart from doubling the document.
