@@ -12,7 +12,8 @@ import { dirname } from "node:path";
  */
 
 export type ActivityKind =
-  | "edit" | "comment" | "joined" | "left" | "refused" | "revert" | "restore" | "task" | "external" | "version";
+  | "edit" | "comment" | "joined" | "left" | "refused" | "revert" | "restore" | "task" | "external" | "version"
+  | "deleted" | "recovered" | "review";
 export type ActivityVia = "browser" | "mcp" | "filesystem" | "host";
 
 export interface ActivityEvent {

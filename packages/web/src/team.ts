@@ -9,7 +9,22 @@ export interface VaultTask {
   source: string;
   text: string;
   done: boolean;
+  state: "open" | "review" | "done";
   owners: string[];
+  due: string | null;
+  reviewers: string[];
+}
+
+const day = (at: Date): string => [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+
+/** A due date as this person would say it, by their own clock. */
+export function describeDue(due: string, now = new Date()): { label: string; late: boolean } {
+  const today = day(now);
+  const tomorrow = day(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const [y, m, d] = due.split("-").map(Number);
+  const date = new Date(y!, m! - 1, d!).toLocaleDateString([], { day: "numeric", month: "short", ...(y === now.getFullYear() ? {} : { year: "numeric" }) });
+  if (due < today) return { label: `Overdue, ${date}`, late: true };
+  return { label: due === today ? "Due today" : due === tomorrow ? "Due tomorrow" : `Due ${date}`, late: false };
 }
 
 export interface ActivityEvent {
@@ -27,7 +42,7 @@ export interface ActivityEvent {
 
 export function renderTasks(
   tasks: VaultTask[],
-  options: { canEdit: boolean; onOpen: (task: VaultTask) => void; onToggle: (task: VaultTask, done: boolean) => void; empty: string },
+  options: { canEdit: boolean; onOpen: (task: VaultTask) => void; onToggle: (task: VaultTask, done: boolean) => void; onMore: (task: VaultTask, anchor: HTMLElement) => void; empty: string },
 ): HTMLElement[] {
   if (tasks.length === 0) {
     const empty = document.createElement("p");
@@ -42,7 +57,7 @@ export function renderTasks(
     box.type = "checkbox";
     box.checked = task.done;
     box.disabled = !options.canEdit;
-    box.setAttribute("aria-label", `${task.done ? "Reopen" : "Complete"}: ${task.text}`);
+    box.setAttribute("aria-label", `${task.done ? "Reopen" : task.state === "review" ? "Approve and complete" : "Complete"}: ${task.text}`);
     box.onchange = () => options.onToggle(task, box.checked);
     const open = document.createElement("button");
     open.className = "task-open";
@@ -51,9 +66,31 @@ export function renderTasks(
     text.textContent = task.text;
     const where = document.createElement("small");
     where.textContent = task.path;
-    open.append(text, where);
+    const tags = document.createElement("span");
+    tags.className = "task-tags";
+    const tag = (label: string, className: string): void => {
+      const chip = document.createElement("i");
+      chip.className = className;
+      chip.textContent = label;
+      tags.append(chip);
+    };
+    if (task.due) { const due = describeDue(task.due); tag(due.label, due.late ? "late" : "due"); }
+    const reviewers = task.reviewers.map((name) => `@${name}`).join(", ");
+    if (task.state === "review") tag(reviewers ? `Waiting for ${reviewers}` : "Needs review", "review");
+    else if (reviewers) tag(`${reviewers} will review`, "due");
+    open.append(text, ...(tags.childElementCount ? [tags] : []), where);
     open.onclick = () => options.onOpen(task);
     row.append(box, open);
+    if (options.canEdit) {
+      const more = document.createElement("button");
+      more.className = "task-more";
+      more.id = `task-more-${task.path}-${task.line}`;
+      more.textContent = "\u2026";
+      more.title = "Due date and review";
+      more.setAttribute("aria-label", `Due date and review: ${task.text}`);
+      more.onclick = () => options.onMore(task, more);
+      row.append(more);
+    }
     return row;
   });
 }
@@ -61,6 +98,7 @@ export function renderTasks(
 const VERBS: Record<string, string> = {
   edit: "edited", comment: "commented on", joined: "opened", left: "left", refused: "was refused in",
   revert: "reverted agent edits in", restore: "restored agent edits in", task: "updated a task in", external: "changed on disk:", version: "used version history in",
+  deleted: "was deleted:", recovered: "brought back", review: "reviewed",
 };
 
 export function relativeTime(at: number, now = Date.now()): string {

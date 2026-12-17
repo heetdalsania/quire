@@ -96,12 +96,13 @@ export class AgentSession {
     });
   }
 
-  async connect(timeoutMs = 8000): Promise<void> {
+  async connect(timeoutMs = 8000, create = false): Promise<void> {
     const url = new URL(`/sync?doc=${encodeURIComponent(this.path)}`, this.baseUrl);
     // Declaring itself an agent is what puts this connection on a leash. It is declared
     // rather than sniffed because an agent that hides is a worse failure than one that
     // is trusted to say so and then constrained by the server regardless.
     url.searchParams.set("kind", "agent");
+    if (create) url.searchParams.set("create", "1");
     if (this.shareToken) url.searchParams.set("share", this.shareToken);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url.toString());
@@ -178,6 +179,7 @@ export class AgentSession {
     // Durable identity, so the agent's spans stay attributed after it disconnects.
     registerAuthor(this.doc, this.author);
     this.awareness.setLocalStateField("user", {
+      id: this.author.id,
       name: this.author.name,
       color: this.author.color,
       kind: this.author.kind,

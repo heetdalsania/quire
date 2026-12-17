@@ -35,9 +35,13 @@ npm run build
 node packages/cli/bin/quire.js /absolute/path/to/team-vault
 ```
 
-Open `http://127.0.0.1:4321`. Use **Share**, choose **Whole vault**, **Edit**, and an expiry that
-covers the event. Send the resulting link only to teammates. A file-scoped link is safer when a
-person needs only one document.
+Open `http://127.0.0.1:4321` and choose **Share > Invite someone**. Pick what they can do, how
+long the link works and whether it covers everything or one document, then send the message it
+writes. Your teammate opens the link, types a name and is in; **Join and connect my AI agent**
+also gives them a setup command with their link and name already filled in. Quire suggests the
+address from `--allow-host`, says when a link would only work on your own computer, and lists
+lines that look like passwords or keys before you let anyone in. **Links that work now** shows
+every link you have given out. **Revoke** stops one and disconnects whoever is using it.
 
 The default URL is reachable only on the host computer. For another machine, put Quire behind a
 trusted VPN or a TLS tunnel, then start it with the tunnel hostname explicitly allowed:
@@ -142,6 +146,17 @@ Clicking, typing or pressing Escape returns your own view.
 - [x] Pick the launch date @Heet
 ```
 
+Two optional markers add dates and review:
+
+```markdown
+- [ ] Draft the API section @Arun due:2026-12-20 review:@Heet
+```
+
+When Arun, or Arun's agent, ticks a task that names a reviewer, it is marked `#needs-review`
+and appears under **To review** for Heet, who ticks it to finish or sends it back. The "..."
+beside a task sets the date and asks for review. Names are self-reported, so this organises
+people who cooperate. It does not stop anyone: a direct edit to the Markdown can tick any box.
+
 The **Tasks** panel lists open checkboxes across the vault and can filter to the ones
 assigned to you. Ticking one changes the live document as you. Agents use `list_tasks` and
 `set_task`. A ticked box records that someone said the work is done; it is not verification.
@@ -157,8 +172,30 @@ before an agent, another program, a revert or a restore changes a document, and 
 minutes while people write. Everything from the last hour is kept, then one copy an hour for a
 day, then one a day; copies you save yourself are kept longest. They are ordinary Markdown files in
 `.quire/versions/` on the host's computer, so they can contain text someone deleted on purpose:
-delete that folder to remove them. They are not a backup if that computer is lost. View and
-comment links cannot open them.
+delete that folder to remove them. View and comment links cannot open them.
+
+If a file is deleted, anyone who has it open is told and can choose **Put it back**. Others
+are under **Deleted documents** at the bottom of the file list. Comments come back too, as
+long as Quire has not restarted since.
+
+**Reviewing an agent's work.** **Review all suggestions** lists everything pending across the
+vault with the reasons agents gave. Untick what you want to leave, then accept or reject the
+rest together. A suggestion that arrives or changes while you read is left waiting. Accepting
+keeps a version first. Rejecting cannot be undone.
+
+**Backups.** Start the host with `--backup-dir` and an existing folder on another disk, or one
+you already sync:
+
+```bash
+node packages/cli/bin/quire.js /absolute/path/to/team-vault --backup-dir /Volumes/USB/quire
+```
+
+Quire copies the vault there at start, every 15 minutes when something changed, and on exit. It
+keeps the 24 most recent copies and then one a day for a month, reads each one back to check
+it, and never creates the folder, so an unplugged drive is reported rather than replaced. To
+restore, copy the dated folder you want to a new place and start Quire on the copy. To bring
+earlier versions too, copy the contents of `version-history` into `.quire/versions` there.
+Share links are not in backups. Quire itself uploads nothing; a synced folder does.
 
 **When the connection drops.** The status says which of three things happened: the host is
 unreachable (keep working; edits sync when it returns), the link expired or was revoked (ask
@@ -173,10 +210,9 @@ returns to the host's copy, so your later edits still reach everyone.
 2. Initialize a private Git repository if the team wants an independent recovery trail. Add
    `.quire/` to `.gitignore`; collaboration state is local implementation data.
 3. Start one Quire host with persistence on, which is the default. Keep that terminal running.
-4. Create expiring edit links and send them through a private channel. Ask each person to set
-   their name, and assign work with `@name` checkboxes so it shows up in everyone's Tasks.
+4. Invite each person with their own expiring link, sent through a private channel, and assign work with `@name` checkboxes so it shows up in everyone's Tasks.
 5. Ask agents to propose important changes with `suggest=true`; accept them in the editor.
-6. Revoke links from **Share**, or stop Quire. By default links die on restart; with an
+6. Revoke links under **Share > Invite someone**, or stop Quire. By default links die on restart; with an
    explicit private share store, revoke them because they survive restarts.
 7. Commit the final Markdown normally. The files remain usable without Quire.
 

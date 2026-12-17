@@ -47,10 +47,10 @@ export function listSuggestions(text: Y.Text): Suggestion[] {
   for (const span of spans(text)) {
     const id = span.suggestInsert ?? span.suggestDelete;
     if (!id) continue;
-    const known = span.author ? authorRegistry.get(span.author) : undefined;
+    const known = span.proposedBy ? authorRegistry.get(span.proposedBy) : undefined;
     const entry = byId.get(id) ?? {
       id,
-      authorId: span.author,
+      authorId: span.proposedBy,
       authorName: known?.name ?? "Someone",
       color: known?.color ?? "#8a8f98",
       inserted: "",

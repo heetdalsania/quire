@@ -41,6 +41,9 @@ if (args.includes("--help") || args.includes("-h")) {
                           this local file, reloading it when the tunnel rotates.
     --share-store <path>  Opt in to preserving share links in a private mode-600 file,
                           created on first run.
+    --backup-dir <folder>  Keep backups in this existing folder outside the vault, such as
+                          on another disk or in a folder you sync. Runs at start, every
+                          15 minutes when something changed, and on exit.
     --append-only-log <path>  Protect an existing "## Iteration log" section in a
                           Markdown file. Existing entries cannot be changed through Quire;
                           new entries can only be appended at the document end. Repeatable.
@@ -184,6 +187,11 @@ if (args.includes("--agent-activity-log") && (!agentActivityLog || agentActivity
   console.error("--agent-activity-log requires one vault-relative Markdown path");
   process.exit(2);
 }
+const backupDir = flag("--backup-dir");
+if (args.includes("--backup-dir") && (!backupDir || backupDir.startsWith("--"))) {
+  console.error("--backup-dir requires an existing folder");
+  process.exit(2);
+}
 
 let server;
 try {
@@ -195,6 +203,7 @@ try {
     allowedHosts,
     shareStorePath: flag("--share-store"),
     appendOnlyLogs,
+    ...(backupDir ? { backupDir: resolve(backupDir) } : {}),
     agentActivityLog,
     git: args.includes("--git") && !args.includes("--no-git") ? {} : false,
     // Discover is index-only: entries are fetched from their own repositories on request.
@@ -220,6 +229,7 @@ console.log(`  local   http://127.0.0.1:${server.port}${doc ? `/?doc=${encodeURI
 if (demoRoot) console.log(`  demo    disposable -- removed when Quire stops`);
 const snapshots = server.git && (await server.git.isRepo());
 console.log(`  git     ${snapshots ? "snapshots on (commits when idle)" : "not a repository -- snapshots off"}`);
+if (server.backups) console.log(`  backup  ${server.backups.status().folder}`);
 if (args.includes("--history")) {
   console.log(`  history retained -- documents can be replayed, and state grows with edits`);
 }

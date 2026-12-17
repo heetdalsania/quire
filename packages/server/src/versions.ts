@@ -12,8 +12,8 @@ import { dirname, join } from "node:path";
  * copied back by hand even if Quire itself will not start. They never leave this machine.
  */
 
-export type VersionReason = "agent" | "disk" | "revert" | "restore" | "auto" | "saved";
-const REASONS = new Set<string>(["agent", "disk", "revert", "restore", "auto", "saved"]);
+export type VersionReason = "agent" | "disk" | "revert" | "restore" | "auto" | "saved" | "deleted" | "review";
+const REASONS = new Set<string>(["agent", "disk", "revert", "restore", "auto", "saved", "deleted", "review"]);
 
 export interface VersionInfo {
   id: string;
@@ -21,7 +21,7 @@ export interface VersionInfo {
   reason: VersionReason;
 }
 
-const DIR = join(".quire", "versions");
+export const VERSIONS_DIR = join(".quire", "versions");
 const ID = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-(\d+))?\.([a-z]+)$/;
 const MAX_CHARS = 2_000_000;
 const HOUR = 3_600_000;
@@ -42,8 +42,8 @@ export class VersionStore {
   private readonly lastSaved = new Map<string, number>();
   private readonly lastAgentText = new Map<string, string>();
 
-  constructor(vaultRoot: string, private readonly now: () => number = Date.now) {
-    this.root = join(vaultRoot, DIR);
+  constructor(vaultRoot: string, private readonly now: () => number = Date.now, directory = VERSIONS_DIR) {
+    this.root = join(vaultRoot, directory);
   }
 
   /** Keep a copy unless the newest one already says the same. */
@@ -51,7 +51,9 @@ export class VersionStore {
     if (content.length > MAX_CHARS) return null;
     const newest = this.list(path)[0];
     // A copy someone asked for outlives thinning, so an automatic twin does not stand in for it.
-    if (newest && (reason !== "saved" || newest.reason === "saved") && this.read(path, newest.id) === content) {
+    // Nor for the one made on deletion, which is what says when the file went.
+    const distinct = reason === "saved" || reason === "deleted";
+    if (newest && (!distinct || newest.reason === reason) && this.read(path, newest.id) === content) {
       this.lastSaved.set(path, this.now());
       return newest;
     }
@@ -121,16 +123,48 @@ export class VersionStore {
   }
 
   rename(from: string, to: string): void {
+    const source = join(this.root, from);
+    const target = join(this.root, to);
     try {
-      const target = join(this.root, to);
-      if (existsSync(target)) return;
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      renameSync(join(this.root, from), target);
+      if (!existsSync(target)) {
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        renameSync(source, target);
+        return;
+      }
+      // A document of this name existed before. Both histories are worth having, and one
+      // left behind would look like a deleted document.
+      for (const { id } of this.list(from)) {
+        if (!existsSync(join(target, `${id}.md`))) renameSync(join(source, `${id}.md`), join(target, `${id}.md`));
+      }
     } catch { /* Nothing kept for it yet. */ }
   }
 
+  /** Every document anything is kept for, whether or not its file still exists. */
+  documents(): string[] {
+    const out: string[] = [];
+    const walk = (path: string): void => {
+      let entries;
+      try {
+        entries = readdirSync(join(this.root, path), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      if (path && entries.some((e) => e.isFile() && e.name.endsWith(".md") && ID.test(e.name.slice(0, -3)))) out.push(path);
+      for (const entry of entries) if (entry.isDirectory()) walk(path ? `${path}/${entry.name}` : entry.name);
+    };
+    walk("");
+    return out.sort();
+  }
+
+  /** Remove every copy of one document. There is no way back from this. */
+  forget(path: string): void {
+    for (const { id } of this.list(path)) rmSync(join(this.root, path, `${id}.md`), { force: true });
+    this.lastSaved.delete(path);
+    this.lastAgentText.delete(path);
+  }
+
   /** Everything from the last hour, then one an hour for a day, then one a day. */
-  private thin(path: string): void {
+  thin(path: string): void {
     const now = this.now();
     const buckets = new Set<string>();
     let recent = 0;

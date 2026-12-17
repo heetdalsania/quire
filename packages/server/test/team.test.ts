@@ -86,7 +86,7 @@ describe("tasks in plain Markdown", () => {
 
   it("finds a task by its text after lines above it moved", () => {
     const markdown = "intro\n\nadded later\n- [ ] Ship it\n";
-    expect(locateTask(markdown, 2, "- [ ] Ship it")).toEqual({ offset: "intro\n\nadded later\n- [".length, done: false });
+    expect(locateTask(markdown, 2, "- [ ] Ship it")).toMatchObject({ start: "intro\n\nadded later\n".length, task: { done: false } });
     expect(locateTask(markdown, 2, "- [ ] Gone")).toBeNull();
     expect(locateTask("```\n- [ ] Ship it\n```\n", 2, "- [ ] Ship it")).toBeNull();
   });

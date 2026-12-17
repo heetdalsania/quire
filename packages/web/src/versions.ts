@@ -11,6 +11,8 @@ const REASONS: Record<string, string> = {
   restore: "Before a restore",
   auto: "While writing",
   saved: "Saved by someone",
+  deleted: "When the file was deleted",
+  review: "Before accepting suggestions",
 };
 
 export interface DiffLine { kind: "same" | "added" | "removed" | "gap"; text: string }

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type ActivityEvent, type VaultTask, locateTask } from "@quire/server";
+import { createHash, randomBytes } from "node:crypto";
+import { type ActivityEvent, type VaultTask, changeTask, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
@@ -42,9 +43,24 @@ export interface McpOptions {
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
 
+/** Two agents proposing in the same millisecond must not end up sharing one suggestion. */
+const newSuggestionId = (): string => `s_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
+
+/**
+ * An id from the agent's name.
+ *
+ * Everything outside ASCII becomes a dash, so the agents of two people whose names are written
+ * in other scripts would share an id, and with it each other's credit. Those get a suffix.
+ */
+export function agentId(name: string, role?: string): string {
+  const full = role ? `${name} ${role}` : name;
+  const suffix = /[^\x00-\x7f]/.test(full) ? `-${createHash("sha256").update(full).digest("hex").slice(0, 6)}` : "";
+  return `agent-${name.toLowerCase().replace(/\W+/g, "-")}${role ? `-${role}` : ""}${suffix}`;
+}
+
 export async function createQuireMcpServer(options: McpOptions): Promise<McpServer> {
   const author: Author = {
-    id: `agent-${options.agentName.toLowerCase().replace(/\W+/g, "-")}${options.role ? `-${options.role}` : ""}`,
+    id: agentId(options.agentName, options.role),
     name: options.role ? `${options.agentName} (${options.role})` : options.agentName,
     color: options.agentColor,
     kind: "agent",
@@ -105,7 +121,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }
     if (!session) {
       session = new AgentSession(options.serverUrl, path, author, options.shareToken);
-      await session.connect();
+      await session.connect(8000, !mustExist);
       sessions.set(path, session);
     }
     return session;
@@ -224,7 +240,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
 
       const yielded = yieldToHuman(session, first, first + old_text.length);
       const forced = policy.mode === "propose" || yielded.defer;
-      const suggestionId = suggest || forced ? `s_${Date.now().toString(36)}` : undefined;
+      const suggestionId = suggest || forced ? newSuggestionId() : undefined;
 
       const runId = session.beginRun("edit_document", reason ?? null, model);
       session.announce({ anchor: first, head: first + old_text.length });
@@ -278,7 +294,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const at = session.text.length;
       session.announce({ anchor: at, head: at });
       insertAttributed(session.text, at, text, author, {
-        ...(suggest ? { suggestion: `s_${Date.now().toString(36)}` } : {}),
+        ...(suggest ? { suggestion: newSuggestionId() } : {}),
       });
       await session.settle();
       const refused = await refusals(session);
@@ -580,7 +596,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         if (!thread.range) return fail("That comment's anchor text has been deleted.");
 
         const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
-        const suggestionId = `s_${Date.now().toString(36)}`;
+        const suggestionId = newSuggestionId();
         proposeDelete(session.text, thread.range.from, thread.range.to, author, suggestionId);
         insertAttributed(session.text, thread.range.to, new_text, author, {
           suggestion: suggestionId,
@@ -677,18 +693,22 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     {
       title: "List tasks",
       description:
-        "Markdown checkboxes across the vault, such as `- [ ] Draft the API @Claude`. An @name " +
-        "marks an owner. Filter by owner to find work assigned to you. Returns path:line and " +
-        "the exact line, which set_task needs.",
+        "Markdown checkboxes across the vault, such as `- [ ] Draft the API @Claude due:2026-12-31 " +
+        "review:@Heet`. An @name marks an owner, due: a date, and review: whoever must check the work " +
+        "before it counts as done. #needs-review means it is waiting for that check. Filter by owner " +
+        "to find work assigned to you, or waiting for your review. Soonest due first. Returns " +
+        "path:line and the exact line, which set_task needs.",
       inputSchema: {
         owner: z.string().optional().describe("Owner name without @, e.g. Claude"),
-        state: z.enum(["open", "done", "all"]).optional(),
+        state: z.enum(["open", "review", "done", "all"]).optional().describe("open includes tasks waiting for review"),
       },
     },
-    guard(async ({ owner, state }: { owner?: string | undefined; state?: "open" | "done" | "all" | undefined }) => {
+    guard(async ({ owner, state }: { owner?: string | undefined; state?: "open" | "review" | "done" | "all" | undefined }) => {
       const body = await api<{ tasks: VaultTask[]; truncated: boolean }>("/api/tasks", { owner, state: state ?? "open" });
       if (body.tasks.length === 0) return ok(owner ? `No ${state ?? "open"} tasks for @${owner}.` : `No ${state ?? "open"} tasks.`);
-      const lines = body.tasks.map((t) => `${t.path}:${t.line}: ${t.source.trim()}`);
+      const now = new Date();
+      const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+      const lines = body.tasks.map((t) => `${t.path}:${t.line}: ${t.source.trim()}${!t.done && t.due && t.due < today ? "  (overdue)" : ""}`);
       return ok(lines.join("\n") + (body.truncated ? "\n(more tasks were not listed)" : ""));
     }),
   );
@@ -696,33 +716,42 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
   server.registerTool(
     "set_task",
     {
-      title: "Tick or untick a task",
+      title: "Update a task",
       description:
-        "Mark a Markdown checkbox done or open, as yourself, in the live document. Pass the " +
-        "path, line and exact line text from list_tasks. If the task has moved or changed, " +
-        "nothing is changed and you are told to list again. Ticking a box records that you " +
-        "say the work is done; it does not verify it.",
+        "Mark a Markdown checkbox done, open or ready for review, or set its due date, as yourself, " +
+        "in the live document. Pass the path, line and exact line text from list_tasks. If the task " +
+        "has moved or changed, nothing is changed and you are told to list again. If the task names " +
+        "a reviewer and that is not you, marking it done sends it to them instead. Ticking a box " +
+        "records that you say the work is done; it does not verify it.",
       inputSchema: {
         path: z.string(),
         line: z.number().int().positive(),
         task: z.string().describe("The exact line text returned by list_tasks"),
-        done: z.boolean(),
+        done: z.boolean().optional(),
+        needs_review: z.boolean().optional().describe("Ready for someone to check. Leaves the box unticked."),
+        due: z.string().nullable().optional().describe("YYYY-MM-DD, or null to remove the date"),
       },
     },
-    guard(async ({ path, line, task, done }: { path: string; line: number; task: string; done: boolean }) => {
+    guard(async ({ path, line, task, done, needs_review, due }: { path: string; line: number; task: string; done?: boolean | undefined; needs_review?: boolean | undefined; due?: string | null | undefined }) => {
+      if (done === undefined && needs_review === undefined && due === undefined) return fail("Say what to change: done, needs_review or due.");
+      if (due && !isDay(due)) return fail("due must be a date like 2026-12-31.");
       const session = await join(path);
       const found = locateTask(session.text.toString(), line, task.replace(/\s+$/, ""));
       if (!found) return fail(`That task is no longer at ${path}:${line} as written. Call list_tasks again.`);
-      if (found.done === done) return ok(`Already ${done ? "done" : "open"}.`);
+      const state = needs_review && !done ? "review" as const
+        : done ? stateWhenFinished(found.task, options.agentName)
+        : done === false || needs_review === false ? "open" as const : undefined;
+      const next = changeTask(found.task.source, { state, due });
+      if (next === found.task.source) return ok("Already so; nothing changed.");
       const runId = session.beginRun("set_task", null, model);
-      session.doc.transact(() => {
-        session.text.delete(found.offset, 1);
-      }, `author:${author.id}`);
-      insertAttributed(session.text, found.offset, done ? "x" : " ", author, { run: runId });
+      writeTask(session.text, found.start, found.task.source, next, author, runId);
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
-      return ok(`${done ? "Completed" : "Reopened"} ${path}:${line}.`);
+      if (done && state === "review") {
+        return ok(`Marked ${path}:${line} as ready for review. ${found.task.reviewers.map((r) => `@${r}`).join(", ")} must check it before it is done.`);
+      }
+      return ok(`Updated ${path}:${line}: ${next.trim()}`);
     }),
   );
 
