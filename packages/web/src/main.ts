@@ -38,6 +38,9 @@ import { type VersionInfo, openVersions } from "./versions.js";
 import { type InviteContext, type ShareInfo, openInvite, welcome } from "./invite.js";
 import { type PendingSuggestion, type ReviewResult, openReview } from "./review.js";
 import { type DeletedDocument, openDeleted } from "./deleted.js";
+import { describeCounts, openChanges, summarize } from "./changes.js";
+import { lastSeen, markSeen } from "./since.js";
+import { button as sheetButton } from "./dialog.js";
 import { loadIdentity, saveIdentity, validName } from "./identity.js";
 import {
   type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, relativeTime, renderActivity, renderTasks, safeColor,
@@ -45,7 +48,10 @@ import {
 import { applyExternalChange } from "@quire/bridge/diff";
 import fastDiff from "fast-diff";
 import {
+  ANY_AGENT,
   CommentStore,
+  SignoffStore,
+  spans,
   acceptSuggestion,
   authorsPresent,
   committedTextOf,
@@ -1346,6 +1352,148 @@ function renderPresence(): void {
 
 // ---------------------------------------------------------------- right rail
 
+let signoffs: SignoffStore | null = null;
+
+function replyBox(threadId: string): HTMLElement {
+  const form = document.createElement("form");
+  form.className = "reply-box";
+  const input = document.createElement("input");
+  input.placeholder = "Reply";
+  input.setAttribute("aria-label", "Reply to this comment");
+  const send = document.createElement("button");
+  send.textContent = "Reply";
+  form.append(input, send);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const body = input.value.trim();
+    if (!body || !comments) return;
+    comments.reply(threadId, body, me.id, me.name);
+    renderRail();
+  };
+  return form;
+}
+
+/** Who approved this document, and whether it still says what they approved. */
+function renderSignoffs(): void {
+  const slot = $("#signoffs");
+  if (!signoffs || !ytext) { slot.replaceChildren(); return; }
+  const list = signoffs.list(ytext);
+  const mine = list.find((s) => s.authorId === me.id);
+  const rows = list.map((s) => {
+    const item = document.createElement("div");
+    item.className = `signoff ${s.current ? "current" : "stale"}`;
+    const text = document.createElement("span");
+    text.textContent = s.current
+      ? `${s.name} approved this version, ${relativeTime(s.at)}`
+      : `${s.name} approved an earlier version, ${relativeTime(s.at)}`;
+    item.append(text);
+    if (!s.current && s.text !== null) {
+      const what = document.createElement("button");
+      what.className = "linklike";
+      what.textContent = "What changed";
+      what.onclick = () => openChanges(`Changed since ${s.name} approved`, `Compared with what ${s.name} approved ${relativeTime(s.at)}:`, s.text!, committedTextOf(ytext!));
+      item.append(what);
+    }
+    return item;
+  });
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  if (shareRole !== "view") {
+    const approve = document.createElement("button");
+    approve.id = "approve-btn";
+    approve.textContent = mine?.current ? "Approved by you" : mine ? "Approve this version" : "Approve";
+    approve.disabled = Boolean(mine?.current);
+    approve.onclick = () => void (async () => {
+      if (!me.chosen && !(await chooseName("Choose the name shown on your approval."))) return;
+      signoffs!.approve(ytext!, { id: me.id, name: me.name });
+      toast("Approved. If the text changes, everyone sees that your approval was for an earlier version.");
+    })();
+    actions.append(approve);
+    if (mine) {
+      const withdraw = document.createElement("button");
+      withdraw.textContent = "Withdraw";
+      withdraw.onclick = () => signoffs!.withdraw(me.id);
+      actions.append(withdraw);
+    }
+  }
+  if (list.length === 0) {
+    const none = document.createElement("p");
+    none.className = "empty-note";
+    none.textContent = "Not approved yet. Approving records that this exact text is right; any later change shows.";
+    slot.replaceChildren(none, actions);
+  } else slot.replaceChildren(...rows, actions);
+}
+
+/** Offsets in the committed text, and who wrote each stretch of it. */
+function committedAuthors(): Array<{ from: number; to: number; author: string | null }> {
+  if (!ytext) return [];
+  const out: Array<{ from: number; to: number; author: string | null }> = [];
+  let at = 0;
+  for (const span of spans(ytext)) {
+    if (span.suggestInsert) continue;
+    const length = span.to - span.from;
+    out.push({ from: at, to: at + length, author: span.author });
+    at += length;
+  }
+  return out;
+}
+
+/** Unseen changes in the open document, kept until this person has looked or says so. */
+let unseen: { path: string; before: string; at: number } | null = null;
+
+function showSince(path: string): void {
+  if (!ytext || current !== path) return;
+  const now = committedTextOf(ytext);
+  const seen = lastSeen(path);
+  unseen = null;
+  $("#since-banner").hidden = true;
+  if (!seen) { markSeen(path, now); return; }
+  if (seen.text === now) return;
+  const summary = summarize(seen.text, now);
+  const authors = new Set<string>();
+  const runs = committedAuthors();
+  for (const [from, to] of summary.insertions) {
+    for (const run of runs) if (run.from < to && run.to > from && run.author) authors.add(run.author);
+  }
+  const names = [...authors].map((id) => (id === me.id ? "you" : authorRegistry.get(id)?.name ?? null)).filter((n): n is string => n !== null);
+  const by = names.length ? `, by ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]}` : "";
+  unseen = { path, before: seen.text, at: seen.at };
+  $("#since-text").textContent = `Since you were last here, ${relativeTime(seen.at)}: ${describeCounts(summary)}${by}.`;
+  $("#since-banner").hidden = false;
+}
+
+function acknowledgeSince(): void {
+  if (unseen && ytext && current === unseen.path) markSeen(unseen.path, committedTextOf(ytext));
+  unseen = null;
+  $("#since-banner").hidden = true;
+}
+
+/** Leaving with changes nobody looked at keeps them for next time. Otherwise this is what they saw. */
+function leaveDocument(): void {
+  if (!current || !ytext || unseen?.path === current) return;
+  markSeen(current, committedTextOf(ytext));
+}
+
+$("#since-seen").onclick = acknowledgeSince;
+$("#since-show").onclick = () => {
+  if (!unseen || !ytext) return;
+  openChanges("What changed", `Since you were last here, ${relativeTime(unseen.at)}:`, unseen.before, committedTextOf(ytext), [sheetButton("Mark as seen", acknowledgeSince, "primary")]);
+};
+window.addEventListener("pagehide", leaveDocument);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") leaveDocument(); });
+
+$("#hand-comments").onclick = () => {
+  if (!comments) return;
+  const open = comments.list().filter((t) => !t.resolved && !t.assignedTo);
+  for (const thread of open) comments.assign(thread.id, ANY_AGENT);
+  const prompt = `Work through the open comments assigned to you in Quire${current ? ` on ${current}` : ""}: call list_assignments, then for each one either answer in words with reply_to_comment (set resolve when it is dealt with) or propose new wording with answer_assignment.`;
+  void copyToClipboard(prompt).then(
+    () => toast(`Handed ${open.length} comment${open.length === 1 ? "" : "s"} to any agent. Instructions for your agent are copied.`),
+    () => toast(`Handed ${open.length} comment${open.length === 1 ? "" : "s"} to any agent. Ask your agent to call list_assignments.`),
+  );
+  renderRail();
+};
+
 function renderRail(): void {
   if (!ytext || !view) return;
   syncAuthors();
@@ -1400,8 +1548,11 @@ function renderRail(): void {
     );
   }
 
+  renderSignoffs();
   const threads = comments?.list() ?? [];
   cmtCount.textContent = String(threads.length);
+  const mayComment = shareRole !== "view";
+  $("#hand-comments").hidden = !mayComment || !threads.some((t) => !t.resolved && !t.assignedTo);
   if (threads.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-note";
@@ -1418,7 +1569,7 @@ function renderRail(): void {
         if (t.assignedTo) {
           const chip = document.createElement("span");
           chip.className = "chip";
-          chip.textContent = "assigned";
+          chip.textContent = t.assignedTo === ANY_AGENT ? "for any agent" : `for ${authorRegistry.get(t.assignedTo)?.name ?? "an agent"}`;
           who.append(chip);
         }
         const quote = document.createElement("blockquote");
@@ -1433,6 +1584,8 @@ function renderRail(): void {
           line.textContent = `${reply.authorName}: ${reply.body}`;
           card.append(line);
         }
+
+        if (mayComment && !t.resolved) card.append(replyBox(t.id));
 
         const actions = document.createElement("div");
         actions.className = "actions";
@@ -1449,19 +1602,23 @@ function renderRail(): void {
         // Assigning a thread to an agent is what closes the loop between review and work:
         // today that round trip means copying context into a chat window by hand.
         const assign = document.createElement("button");
+        assign.id = `assign-${t.id}`;
         assign.textContent = translate(t.assignedTo ? "Unassign" : "Assign");
-        assign.title = t.assignedTo
-          ? `Assigned to ${t.assignedTo}`
-          : "Hand this thread to an agent, which will answer with a suggestion";
+        assign.title = t.assignedTo ? "Take this back from the agent" : "Hand this thread to an agent, which can answer or propose new wording";
         assign.onclick = () => {
-          const agents = [...authorRegistry.entries()].filter(([, a]) => a.kind === "agent");
-          if (!t.assignedTo && agents.length === 0) {
-            return toast("No agent has joined this document yet.", true);
-          }
-          comments!.assign(t.id, t.assignedTo ? null : agents[0]![0]);
-          renderRail();
+          if (t.assignedTo) { comments!.assign(t.id, null); renderRail(); return; }
+          openMenu(assign, (panel) => {
+            panel.append(heading("Give this to"));
+            const pick = (id: string) => () => { comments!.assign(t.id, id); renderRail(); };
+            panel.append(menuItem("Any agent", "the first to pick it up", pick(ANY_AGENT)));
+            // Agents are also listed under their connection, which no agent would recognise as its own.
+            for (const [id, agent] of [...authorRegistry.entries()].filter(([id, a]) => a.kind === "agent" && id.startsWith("agent-"))) {
+              panel.append(menuItem(agent.name, "", pick(id)));
+            }
+            panel.append(hint("Agents see it through list_assignments when you ask them to work through their comments."));
+          });
         };
-        actions.append(assign);
+        if (mayComment) actions.append(assign);
 
         const resolve = document.createElement("button");
         resolve.textContent = translate(t.resolved ? "Reopen" : "Resolve");
@@ -1469,7 +1626,7 @@ function renderRail(): void {
         const del = document.createElement("button");
         del.textContent = translate("Delete");
         del.onclick = () => { comments!.remove(t.id); renderRail(); };
-        actions.append(resolve, del);
+        if (mayComment) actions.append(resolve, del);
         card.append(actions);
         return card;
       }),
@@ -1601,6 +1758,7 @@ async function paintPreview(): Promise<void> {
 }
 
 async function open(path: string): Promise<void> {
+  leaveDocument();
   showCompactDocument();
   const parts = path.split("/");
   for (let i = 1; i < parts.length; i++) expandedFolders.add(parts.slice(0, i).join("/"));
@@ -1620,6 +1778,8 @@ async function open(path: string): Promise<void> {
   doc = new Y.Doc();
   ytext = doc.getText("content");
   comments = new CommentStore(doc);
+  signoffs = new SignoffStore(doc);
+  doc.getMap("signoffs").observe(() => renderRail());
   // Revert records live in the CRDT, so a teammate's revert arrives here as it happens. The
   // document changing with no explanation and no way back is the failure this prevents.
   doc.getMap("agentReverts").observe(() => void refreshReverts(path));
@@ -1705,6 +1865,7 @@ async function open(path: string): Promise<void> {
   // Exposed for automated walkthroughs and end-to-end tests; harmless in normal use.
   (window as unknown as { __quireView?: EditorView }).__quireView = view;
 
+  void nextProvider.synced.then(() => { if (provider === nextProvider) showSince(path); });
   pathEl.textContent = path;
   noticeDeletion();
   await paintPreview();

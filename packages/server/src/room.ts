@@ -10,7 +10,7 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { AgentBudget, type DocHandle, isCommentOnlyUpdate, measureUpdate, readPolicy } from "@quire/bridge";
+import { AgentBudget, type DocHandle, isCommentOnlyUpdate, measureUpdate, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -33,8 +33,15 @@ export interface RoomPerson {
   kind: "human" | "agent";
 }
 
+interface Applied {
+  update: Uint8Array;
+  text: boolean;
+  comments: boolean;
+  signoff: "approved" | "withdrew approval" | null;
+}
+
 export interface RoomActivity {
-  kind: "edit" | "comment" | "joined" | "left" | "refused";
+  kind: "edit" | "comment" | "joined" | "left" | "refused" | "signoff";
   actor: string;
   actorKind: "human" | "agent" | "unknown";
   via: "browser" | "mcp";
@@ -54,7 +61,7 @@ export class Room {
   private readonly speakers = new Map<WebSocket, { name: string; kind: "human" | "agent" }>();
   private readonly agentSockets = new Set<WebSocket>();
   /** What the latest applied change really did, as the document saw it. */
-  private applied: { update: Uint8Array; text: boolean; comments: boolean } | null = null;
+  private applied: Applied | null = null;
   readonly awareness: Awareness;
   private readonly sockets = new Set<WebSocket>();
   /**
@@ -80,11 +87,14 @@ export class Room {
     this.awareness.setLocalState(null);
 
     const comments = handle.doc.getArray("comments");
+    const signoffs = handle.doc.getMap(SIGNOFFS_KEY);
     handle.doc.on("update", (update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction) => {
+      const signed = [...(change.changed.get(signoffs as never) ?? [])].filter((key): key is string => typeof key === "string");
       this.applied = {
         update,
         text: change.changed.has(handle.text as never),
         comments: change.changedParentTypes.has(comments as never),
+        signoff: signed.length === 0 ? null : signed.some((key) => signoffs.has(key)) ? "approved" : "withdrew approval",
       };
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MSG_SYNC);
@@ -259,6 +269,12 @@ export class Room {
             return;
           }
           const budget = this.budgets.get(socket);
+          if ((budget || this.agentSockets.has(socket)) && this.touchesSignoffs(message) && this.wouldChange(message)) {
+            // Approval is the one thing here that means a person looked. An agent that could
+            // approve its own work would make every sign-off meaningless.
+            this.refuse(socket, "Only a person can sign off a document.");
+            return;
+          }
           if (budget) {
             const verdict = this.admitAgentUpdate(socket, budget, message);
             if (!verdict.allowed) {
@@ -274,11 +290,7 @@ export class Room {
           readSyncMessage(decoder, encoder, this.handle.doc, socket);
           // Judged by what changed, not by what was sent: a page registers its author when it
           // opens, and a reconnecting one resends every deletion it knows of.
-          const applied = this.applied as { update: Uint8Array; text: boolean; comments: boolean } | null;
-          if (applied?.text) {
-            const shape = measureUpdate(applied.update);
-            this.onActivity({ kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
-          } else if (applied?.comments) this.onActivity({ kind: "comment", ...this.speaker(socket) });
+          this.reportApplied(socket);
           if (before !== null) {
             const after = this.handle.getContent();
             if (after !== before) {
@@ -387,6 +399,27 @@ export class Room {
     encoding.writeVarUint(encoder, MSG_NOTICE);
     encoding.writeVarString(encoder, message);
     return encoding.toUint8Array(encoder);
+  }
+
+  private reportApplied(socket: WebSocket): void {
+    const applied = this.applied as Applied | null;
+    if (applied?.text) {
+      const shape = measureUpdate(applied.update);
+      this.onActivity({ kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
+    } else if (applied?.comments) this.onActivity({ kind: "comment", ...this.speaker(socket) });
+    if (applied?.signoff) this.onActivity({ kind: "signoff", ...this.speaker(socket), detail: applied.signoff });
+  }
+
+  private touchesSignoffs(message: Uint8Array): boolean {
+    try {
+      const peek = decoding.createDecoder(message);
+      decoding.readVarUint(peek); // MSG_SYNC
+      const syncType = decoding.readVarUint(peek);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return false;
+      return updateTargets(decoding.readVarUint8Array(peek), this.handle.doc).has(SIGNOFFS_KEY);
+    } catch {
+      return true;
+    }
   }
 
   /** True when this message only touches things a commenter is allowed to change. */

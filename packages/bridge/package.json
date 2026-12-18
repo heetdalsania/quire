@@ -30,6 +30,10 @@
       "types": "./dist/src/replay.d.ts",
       "default": "./dist/src/replay.js"
     },
+    "./signoffs": {
+      "types": "./dist/src/signoffs.d.ts",
+      "default": "./dist/src/signoffs.js"
+    },
     "./diff": {
       "types": "./dist/src/diff.d.ts",
       "default": "./dist/src/diff.js"

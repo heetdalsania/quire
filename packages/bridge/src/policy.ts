@@ -308,7 +308,8 @@ function rootNameOf(type: unknown, doc: Y.Doc): string | null {
 }
 
 /** Root types a comment-only participant may write to. */
-export const COMMENT_ROLE_ROOTS = new Set(["comments", "authors"]);
+/** What a comment link may change: comments, and approving a version, but never the text. */
+export const COMMENT_ROLE_ROOTS = new Set(["comments", "authors", "signoffs"]);
 
 export function isCommentOnlyUpdate(update: Uint8Array, doc: Y.Doc): boolean {
   const targets = updateTargets(update, doc);

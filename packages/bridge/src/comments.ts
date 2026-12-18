@@ -31,6 +31,14 @@ export interface CommentThread {
 
 const COMMENTS_KEY = "comments";
 
+/** Assigned to whichever agent picks it up first. The one that answers then owns it. */
+export const ANY_AGENT = "agent:any";
+
+/** Whether an agent should work on a thread: it is for that agent, or for any agent. */
+export function isAssignedTo(thread: Pick<CommentThread, "assignedTo" | "resolved">, agentId: string): boolean {
+  return !thread.resolved && (thread.assignedTo === agentId || thread.assignedTo === ANY_AGENT);
+}
+
 /**
  * Comments anchored with Y.RelativePosition so they ride along with concurrent edits
  * instead of pointing at a stale offset.

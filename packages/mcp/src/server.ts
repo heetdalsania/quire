@@ -6,7 +6,11 @@ import { z } from "zod";
 import {
   ATTR_RUN,
   type Author,
+  ANY_AGENT,
   CommentStore,
+  type CommentThread,
+  isAssignedTo,
+  SignoffStore,
   committedText,
   insertAttributed,
   isRangeLocked,
@@ -333,21 +337,91 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     "list_comments",
     {
       title: "List comments",
-      description: "List comment threads on a document, including orphaned ones.",
+      description:
+        "List comment threads on a document, including orphaned ones, with their ids and replies. " +
+        "Answer one with reply_to_comment.",
+      inputSchema: {
+        path: z.string(),
+        include_resolved: z.boolean().optional().describe("Also list resolved threads. Default false."),
+      },
+    },
+    guard(async ({ path, include_resolved }: { path: string; include_resolved?: boolean | undefined }) => {
+      const session = await join(path);
+      const threads = new CommentStore(session.doc).list().filter((t) => include_resolved || !t.resolved);
+      if (threads.length === 0) return ok(include_resolved ? "No comments." : "No open comments.");
+      return ok(threads.map(describeThread).join("\n\n"));
+    }),
+  );
+
+  /** One thread as an agent needs it: what, where, who asked, what was said since. */
+  const describeThread = (t: CommentThread): string => {
+    const state = [t.resolved ? "resolved" : "open", t.orphaned ? "its text was deleted" : null,
+      t.assignedTo === author.id ? "assigned to you" : t.assignedTo === ANY_AGENT ? "assigned to any agent" : t.assignedTo ? "assigned to another agent" : null]
+      .filter(Boolean).join(", ");
+    const lines = [`${t.id} [${state}] ${t.authorName} on ${JSON.stringify(t.quote)}: ${t.body}`];
+    for (const reply of t.replies) lines.push(`  reply from ${reply.authorName}: ${reply.body}`);
+    return lines.join("\n");
+  };
+
+  server.registerTool(
+    "reply_to_comment",
+    {
+      title: "Reply to a comment",
+      description:
+        "Answer a comment thread in words: a question, a reason, or what you changed. Set resolve " +
+        "to close a thread that was assigned to you once it is dealt with. To propose new text for " +
+        "the commented passage instead, use answer_assignment.",
+      inputSchema: {
+        path: z.string(),
+        thread_id: z.string(),
+        body: z.string().min(1),
+        resolve: z.boolean().optional(),
+      },
+    },
+    guard(async ({ path, thread_id, body, resolve }: { path: string; thread_id: string; body: string; resolve?: boolean | undefined }) => {
+      const session = await join(path);
+      const comments = new CommentStore(session.doc);
+      const thread = comments.list().find((t) => t.id === thread_id);
+      if (!thread) return fail(`No comment ${thread_id} in ${path}`);
+      // Closing someone's question is theirs to decide unless they handed it over.
+      if (resolve && !isAssignedTo(thread, author.id) && thread.authorId !== author.id) {
+        return fail("Only a thread assigned to you, or one you started, can be resolved by you. Reply without resolve and let the person close it.");
+      }
+      session.doc.transact(() => {
+        if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
+        comments.reply(thread_id, body, author.id, author.name);
+        if (resolve) comments.setResolved(thread_id, true);
+      });
+      await session.settle();
+      const refused = await refusals(session);
+      if (refused) return fail(refused);
+      return ok(resolve ? `Replied on ${thread_id} and resolved it.` : `Replied on ${thread_id}.`);
+    }),
+  );
+
+  server.registerTool(
+    "check_signoff",
+    {
+      title: "Check whether a document is signed off",
+      description:
+        "Say who approved a document and whether the text is still what they approved. Check this " +
+        "before acting on a plan or spec. Agents cannot sign off; only a person can.",
       inputSchema: { path: z.string() },
     },
     guard(async ({ path }: { path: string }) => {
       const session = await join(path);
-      const threads = new CommentStore(session.doc).list();
-      if (threads.length === 0) return ok("No comments.");
-      return ok(
-        threads
-          .map(
-            (t) =>
-              `[${t.resolved ? "resolved" : "open"}${t.orphaned ? ", orphaned" : ""}] ${t.authorName} on ${JSON.stringify(t.quote)}: ${t.body}`,
-          )
-          .join("\n"),
-      );
+      const signoffs = new SignoffStore(session.doc).list(session.text);
+      if (signoffs.length === 0) return ok(`No one has signed off ${path}.`);
+      const lines = signoffs.map((s) => {
+        const when = new Date(s.at).toISOString().slice(0, 16).replace("T", " ");
+        const note = s.note ? ` Note: ${s.note}` : "";
+        return s.current
+          ? `${s.name} approved this text (${when} UTC).${note}`
+          : `${s.name} approved an earlier version (${when} UTC). The text has changed since, so that approval no longer covers it.${note}`;
+      });
+      const current = signoffs.filter((s) => s.current).length;
+      lines.unshift(current > 0 ? `${path} is signed off by ${current} of ${signoffs.length}.` : `${path} has changed since it was last approved.`);
+      return ok(lines.join("\n"));
     }),
   );
 
@@ -550,8 +624,9 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     {
       title: "List comments assigned to me",
       description:
-        "Comment threads a human has assigned to an agent. Work through these and reply " +
-        "with a suggestion rather than editing directly.",
+        "Comment threads assigned to you, or to any agent. Work through each: answer in words " +
+        "with reply_to_comment, or propose new text with answer_assignment. Whichever agent answers " +
+        "a thread assigned to any agent takes it over.",
       inputSchema: { path: z.string().optional() },
     },
     guard(async ({ path }: { path?: string | undefined }) => {
@@ -560,8 +635,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       for (const p of paths) {
         const session = await join(p);
         for (const thread of new CommentStore(session.doc).list()) {
-          if (!thread.assignedTo || thread.resolved) continue;
-          out.push(`${p} :: ${thread.id} :: on ${JSON.stringify(thread.quote)} :: ${thread.body}`);
+          if (!isAssignedTo(thread, author.id)) continue;
+          out.push(`${p} :: ${describeThread(thread)}`);
         }
       }
       return ok(out.length ? out.join("\n") : "Nothing assigned.");
@@ -594,6 +669,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         const thread = comments.list().find((t) => t.id === thread_id);
         if (!thread) return fail(`No comment ${thread_id} in ${path}`);
         if (!thread.range) return fail("That comment's anchor text has been deleted.");
+        if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
 
         const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
         const suggestionId = newSuggestionId();

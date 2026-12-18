@@ -4,7 +4,8 @@ export * from "./policy.js";
 export * from "./replay.js";
 export * from "./store.js";
 
-export { CommentStore, type CommentThread } from "./comments.js";
+export { ANY_AGENT, CommentStore, type CommentThread, isAssignedTo } from "./comments.js";
+export { contentDigest, SIGNOFFS_KEY, type Signoff, SignoffStore, type SignoffStatus } from "./signoffs.js";
 export { applyExternalChange, applyTextDiff } from "./diff.js";
 export { CONTENT_KEY, DISK_ORIGIN, DocHandle } from "./doc-handle.js";
 export { Vault, type VaultOptions } from "./vault.js";

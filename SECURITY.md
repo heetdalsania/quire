@@ -81,6 +81,14 @@ history to the folder you name, with owner-only permissions where the disk suppo
 can read them after that is up to that disk or sync service. Removing text from the vault does
 not remove it from backups already made.
 
+## Sign-off
+
+An approval records the text that was approved in the document's collaboration state, so that
+text stays in `.quire/state/` after the document changes. Approvals are self-reported, and anyone
+with comment or edit access can add or withdraw one. Connections that declare themselves agents
+cannot sign off; as with the leash, that holds for agents that declare themselves, not for a
+holder of the link who does not.
+
 ## Invitations
 
 An invitation link is the credential: anyone holding it has its access until it expires or is
