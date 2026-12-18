@@ -12,6 +12,8 @@ export const ATTR_AUTHOR = "au";
 export const ATTR_SUGGEST_INSERT = "si";
 /** Present on existing text an author has *proposed deleting*. */
 export const ATTR_SUGGEST_DELETE = "sd";
+/** Who proposed a deletion. The text itself still belongs to whoever wrote it. */
+export const ATTR_PROPOSED_BY = "sb";
 
 export interface Author {
   id: string;
@@ -27,6 +29,8 @@ export interface AttributedSpan {
   author: string | null;
   suggestInsert: string | null;
   suggestDelete: string | null;
+  /** Who made the pending suggestion on this span, if there is one. */
+  proposedBy: string | null;
 }
 
 /** Transaction origin for an author's edits. Also what per-author UndoManagers track. */
@@ -62,7 +66,7 @@ export function proposeDelete(
   text.doc?.transact(() => {
     text.format(from, to - from, {
       [ATTR_SUGGEST_DELETE]: suggestionId,
-      [ATTR_AUTHOR]: author.id,
+      [ATTR_PROPOSED_BY]: author.id,
     });
   }, authorOrigin(author.id));
 }
@@ -75,12 +79,15 @@ export function spans(text: Y.Text): AttributedSpan[] {
     if (typeof op.insert !== "string") continue;
     const length = op.insert.length;
     if (length === 0) continue;
+    const suggested = op.attributes?.[ATTR_SUGGEST_INSERT] ?? op.attributes?.[ATTR_SUGGEST_DELETE];
     out.push({
       from: cursor,
       to: cursor + length,
       author: op.attributes?.[ATTR_AUTHOR] ?? null,
       suggestInsert: op.attributes?.[ATTR_SUGGEST_INSERT] ?? null,
       suggestDelete: op.attributes?.[ATTR_SUGGEST_DELETE] ?? null,
+      // Older clients put the proposer where the author belongs.
+      proposedBy: suggested ? op.attributes?.[ATTR_PROPOSED_BY] ?? op.attributes?.[ATTR_AUTHOR] ?? null : null,
     });
     cursor += length;
   }
@@ -124,7 +131,7 @@ function recordOutcome(text: Y.Text, suggestionId: string, action: "accepted" | 
 
   const entry: SuggestionOutcome = {
     id: suggestionId,
-    authorId: affected[0]?.author ?? null,
+    authorId: affected[0]?.proposedBy ?? null,
     action,
     chars: affected.reduce((sum, s) => sum + (s.to - s.from), 0),
     at: Date.now(),
@@ -154,15 +161,25 @@ export function acceptSuggestion(text: Y.Text, suggestionId: string): void {
   }, "suggestion:accept");
 }
 
-/** Reject a suggestion: proposed insertions are removed, proposed deletions are kept. */
+/**
+ * Reject a suggestion: proposed insertions are removed, proposed deletions are kept.
+ *
+ * Kept text goes back to being its writer's. An older client overwrote who that was, so
+ * there it ends up unattributed: crediting the proposer would let a later "revert this
+ * agent's edits" delete words a person wrote.
+ */
 export function rejectSuggestion(text: Y.Text, suggestionId: string): void {
   recordOutcome(text, suggestionId, "rejected");
   text.doc?.transact(() => {
+    const namesProposer = (text.toDelta() as Array<{ attributes?: Record<string, string> }>)
+      .some((op) => op.attributes?.[ATTR_SUGGEST_DELETE] === suggestionId && op.attributes[ATTR_PROPOSED_BY]);
     for (const span of spans(text).reverse()) {
       if (span.suggestInsert === suggestionId) {
         text.delete(span.from, span.to - span.from);
       } else if (span.suggestDelete === suggestionId) {
-        text.format(span.from, span.to - span.from, { [ATTR_SUGGEST_DELETE]: null });
+        text.format(span.from, span.to - span.from, {
+          [ATTR_SUGGEST_DELETE]: null, [ATTR_PROPOSED_BY]: null, ...(namesProposer ? {} : { [ATTR_AUTHOR]: null }),
+        });
       }
     }
   }, "suggestion:reject");
@@ -269,7 +286,9 @@ export function applyCommittedDiff(
   ops.sort((a, b) => b.at - a.at);
   text.doc?.transact(() => {
     for (const op of ops) {
-      if (op.insert !== undefined) text.insert(op.at, op.insert);
+      // An explicit empty set: left out, the text takes on the marks beside it, and an
+      // outside edit would join a pending suggestion and vanish from the file.
+      if (op.insert !== undefined) text.insert(op.at, op.insert, {});
       else if (op.deleteTo !== undefined) text.delete(op.at, op.deleteTo - op.at);
     }
   });

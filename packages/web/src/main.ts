@@ -34,9 +34,13 @@ import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
 import { onColorSchemeChange, renderPreview } from "./preview.js";
 import { SyncProvider } from "./provider.js";
+import { type VersionInfo, openVersions } from "./versions.js";
+import { type InviteContext, type ShareInfo, openInvite, welcome } from "./invite.js";
+import { type PendingSuggestion, type ReviewResult, openReview } from "./review.js";
+import { type DeletedDocument, openDeleted } from "./deleted.js";
 import { loadIdentity, saveIdentity, validName } from "./identity.js";
 import {
-  type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, renderActivity, renderTasks, safeColor,
+  type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, relativeTime, renderActivity, renderTasks, safeColor,
 } from "./team.js";
 import { applyExternalChange } from "@quire/bridge/diff";
 import fastDiff from "fast-diff";
@@ -97,23 +101,25 @@ interface RevertSummary {
   restoredAt: number | null;
   chars: number;
 }
-/**
- * The document as it stood when the connection dropped.
- *
- * If the host restarts while someone is typing, their copy belongs to a lineage the new host
- * does not share and merging it would double the document. What they typed since this point
- * is carried across instead, as a three-way merge onto the host's fresh copy.
- */
-let disconnectedText: string | null = null;
 const CARRY_KEY = "quire:carry";
-let resyncing: string | null = null;
+let resyncing = false;
 let recentResyncs: number[] = [];
+/** Documents the host refused an edit to, whose copy has not been replaced yet. */
+const refused = new WeakSet<SyncProvider>();
 
-function carryAcrossRestart(path: string): void {
-  const local = ytext?.toString() ?? null;
-  if (local !== null && disconnectedText !== null && local !== disconnectedText) {
+/**
+ * The host restarted without this document's history, so this copy cannot simply continue.
+ *
+ * Merging it would double the document. What the host never confirmed is carried across as
+ * a three-way text merge instead. Only applied text can travel this way: a suggestion carried
+ * as text would arrive as an edit nobody accepted.
+ */
+function carryAcrossRestart(path: string, from: SyncProvider): void {
+  const local = ytext ? committedTextOf(ytext) : null;
+  const base = committedTextOf(from.confirmed.getText("content"));
+  if (local !== null && local !== base) {
     try {
-      sessionStorage.setItem(CARRY_KEY, JSON.stringify({ path, base: disconnectedText, local, at: Date.now() }));
+      sessionStorage.setItem(CARRY_KEY, JSON.stringify({ path, base, local, at: Date.now() }));
     } catch { /* Without storage the reload still happens; only the carried text is lost. */ }
   }
   const url = new URL(location.href);
@@ -161,20 +167,28 @@ async function applyCarriedText(path: string, from: SyncProvider): Promise<void>
  * on it, so nothing more they type would reach anyone. Start again from the host's copy,
  * including the offline store that would otherwise bring the refused change straight back.
  */
-async function resyncAfterRefusal(path: string, message: string): Promise<void> {
+async function resyncAfterRefusal(path: string, from: SyncProvider, message: string): Promise<void> {
   toast(message, true);
-  const now = Date.now();
-  recentResyncs = recentResyncs.filter((at) => now - at < 10_000);
-  if (resyncing === path || current !== path || recentResyncs.length >= 3) return;
-  recentResyncs.push(now);
-  resyncing = path;
+  refused.add(from);
+  if (resyncing) return;
+  resyncing = true;
   try {
-    const stale = persistence;
-    persistence = null;
-    await stale?.clearData();
-    if (current === path) await open(path);
+    // A refusal can land while the replacement is still loading, so check again after each.
+    while (current === path && provider && refused.has(provider)) {
+      const now = Date.now();
+      recentResyncs = recentResyncs.filter((at) => now - at < 10_000);
+      // Slow down if it keeps happening, but never stop: giving up here would leave this
+      // person typing into a copy nobody else can see.
+      if (recentResyncs.length >= 3) await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (current !== path) return;
+      recentResyncs.push(Date.now());
+      const stale = persistence;
+      persistence = null;
+      await stale?.clearData();
+      if (current === path) await open(path);
+    }
   } finally {
-    resyncing = null;
+    resyncing = false;
   }
 }
 
@@ -189,7 +203,9 @@ let followNavigating = false;
 /** Pending give-up while the followed person is between documents. */
 let followLost: number | null = null;
 let tasks: VaultTask[] = [];
-let taskFilter: "mine" | "all" = "all";
+let taskFilter: "mine" | "all" | "review" = "all";
+/** Suggestions waiting anywhere this person can see, not only in the open document. */
+let waiting = 0;
 let activity: ActivityEvent[] = [];
 let activityScope: "doc" | "vault" = "doc";
 let connectionTimer: number | null = null;
@@ -311,8 +327,8 @@ function explainConnection(connected: boolean): void {
 
 async function refreshTasks(): Promise<void> {
   try {
-    const owner = taskFilter === "mine" ? `?owner=${encodeURIComponent(myHandle())}` : "";
-    tasks = (await api<{ tasks: VaultTask[] }>(`/api/tasks${owner}`)).tasks;
+    const query = taskFilter === "mine" ? `?owner=${encodeURIComponent(myHandle())}` : taskFilter === "review" ? "?state=review" : "";
+    tasks = (await api<{ tasks: VaultTask[] }>(`/api/tasks${query}`)).tasks;
   } catch { tasks = []; }
   renderTeam();
 }
@@ -325,23 +341,56 @@ async function refreshActivity(): Promise<void> {
   renderTeam();
 }
 
-async function toggleTask(task: VaultTask, done: boolean): Promise<void> {
+async function changeTask(task: VaultTask, change: { state?: VaultTask["state"]; due?: string | null }): Promise<void> {
   if (!me.chosen && !(await chooseName("Choose the name your teammates will see next to this change."))) {
     await refreshTasks();
     return;
   }
   const res = await fetch(withShare("/api/tasks"), {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: task.path, line: task.line, source: task.source, done, actor: { id: me.id, name: me.name, color: me.color } }),
+    body: JSON.stringify({ path: task.path, line: task.line, source: task.source, ...change, actor: { id: me.id, name: me.name, color: me.color } }),
   }).catch(() => null);
-  if (!res?.ok) toast(((await res?.json().catch(() => null)) as { error?: string } | null)?.error ?? "Could not update the task.", true);
+  const result = (await res?.json().catch(() => null)) as { error?: string; state?: string } | null;
+  if (!res?.ok) toast(result?.error ?? "Could not update the task.", true);
+  else if (change.state === "done" && result?.state === "review") {
+    toast(`Sent to ${task.reviewers.map((name) => `@${name}`).join(", ")} to check. It is done once they tick it.`);
+  }
   await refreshTasks();
 }
 
-async function openTask(task: VaultTask): Promise<void> {
-  if (current !== task.path) await open(task.path);
+function taskMenu(task: VaultTask, anchor: HTMLElement): void {
+  openMenu(anchor, (panel) => {
+    const date = document.createElement("input");
+    date.type = "date";
+    date.value = task.due ?? "";
+    date.setAttribute("aria-label", "Due date");
+    // A date being typed passes through valid ones on the way, so it waits to be set.
+    const set = document.createElement("button");
+    set.className = "ghost-sm";
+    set.textContent = "Set";
+    set.onclick = () => { if (date.value) { closeMenu(); void changeTask(task, { due: date.value }); } };
+    const pick = document.createElement("span");
+    pick.className = "task-date";
+    pick.append(date, set);
+    panel.append(heading("Due date"), row("Date", pick));
+    if (task.due) panel.append(menuItem("Remove the date", "", () => void changeTask(task, { due: null })));
+    panel.append(document.createElement("hr"), heading("Review"));
+    if (task.state === "review") {
+      panel.append(
+        menuItem("Approve and complete", "", () => void changeTask(task, { state: "done" })),
+        menuItem("Send back", "needs more work", () => void changeTask(task, { state: "open" })),
+      );
+    } else panel.append(menuItem("Ready for review", "", () => void changeTask(task, { state: "review" })));
+    if (task.reviewers.length === 0) panel.append(hint("Add review:@name to the task to say who checks it."));
+  });
+}
+
+const openTask = (task: VaultTask): Promise<void> => openLine(task.path, task.line);
+
+async function openLine(path: string, at: number): Promise<void> {
+  if (current !== path) await open(path);
   if (!view) return;
-  const line = Math.min(task.line, view.state.doc.lines);
+  const line = Math.min(at, view.state.doc.lines);
   const { from, to } = view.state.doc.line(line);
   view.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
   view.focus();
@@ -352,14 +401,17 @@ function renderTeam(): void {
   const open_ = tasks.filter((task) => !task.done);
   $("#task-count").textContent = String(open_.length);
   $("#task-filter").replaceChildren(segmented(
-    [{ value: "all", label: "All" }, { value: "mine", label: `@${myHandle()}` }], taskFilter,
+    [{ value: "all", label: "All" }, { value: "mine", label: `@${myHandle()}` }, { value: "review", label: "To review" }], taskFilter,
     (value) => { taskFilter = value; void refreshTasks(); },
   ));
   $("#tasks").replaceChildren(...renderTasks(open_, {
     canEdit,
     onOpen: (task) => void openTask(task),
-    onToggle: (task, done) => void toggleTask(task, done),
-    empty: taskFilter === "mine"
+    onToggle: (task, done) => void changeTask(task, { state: done ? "done" : "open" }),
+    onMore: taskMenu,
+    empty: taskFilter === "review"
+      ? "Nothing is waiting for review. Add review:@name to a task, and it comes here when the work is ready."
+      : taskFilter === "mine"
       ? `Nothing assigned to @${myHandle()}. Tasks are Markdown checkboxes; add @${myHandle()} to one to claim it.`
       : "No open tasks. Write - [ ] in any document to add one, and @name to assign it.",
   }));
@@ -609,6 +661,7 @@ let statusKey = "connecting";
 const agentSetup = wireAgentSetup($<HTMLButtonElement>("#connect-agent"), () => ({
   path: current,
   connected: statusKey === "live",
+  person: me.chosen ? me.name : null,
   agents: [...(provider?.awareness.getStates().values() ?? [])]
     .filter((state) => state.user?.kind === "agent")
     .map((state) => ({ name: String(state.user.name), mcpRead: state.mcpRead === true })),
@@ -1064,8 +1117,128 @@ $<HTMLButtonElement>("#replay-close").onclick = () => {
   void paintPreview();
 };
 
+/** Like api(), but says what the host said when it refuses. */
+async function ask<T>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch(withShare(path), body === undefined ? undefined : {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }).catch(() => null);
+  const result = (await res?.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!res?.ok || !result) throw new Error(result?.error ?? "Could not reach the Quire host.");
+  return result;
+}
+
+function showVersions(): void {
+  const path = current;
+  if (!path) return;
+  const query = `/api/versions?doc=${encodeURIComponent(path)}`;
+  openVersions(path, {
+    list: async () => (await ask<{ versions: VersionInfo[] }>(query)).versions,
+    read: (id) => ask(`${query}&id=${encodeURIComponent(id)}`),
+    save: async () => { await ask("/api/versions", { doc: path, action: "save", actor: await myName() }); },
+    restore: async (id) => {
+      await ask("/api/versions", { doc: path, action: "restore", id, actor: await myName() });
+      toast("Restored. The version you replaced is in the history too.");
+    },
+  });
+}
+
+/** The name to put on something others will see, asking for one if there is none yet. */
+async function myName(reason = "Choose the name shown next to this in the activity list."): Promise<string> {
+  if (!me.chosen && !(await chooseName(reason))) throw new Error("Set your name to continue.");
+  return me.name;
+}
+
+const mayEdit = (): boolean => shareRole !== "view" && shareRole !== "comment";
+
+// ---------------------------------------------------------------- reviewing in bulk
+
+async function refreshWaiting(): Promise<void> {
+  try {
+    waiting = (await api<{ count: number }>("/api/review?count=1")).count;
+  } catch { return; }
+  const button = $("#review-all");
+  button.hidden = waiting === 0 || !mayEdit();
+  button.textContent = waiting === 1 ? "Review 1 suggestion" : `Review all ${waiting} suggestions`;
+}
+
+$("#review-all").onclick = () => openReview({
+  list: () => ask<{ suggestions: PendingSuggestion[]; count: number }>("/api/review"),
+  decide: async (action, items) => {
+    const actor = await myName();
+    const result = await ask<ReviewResult>("/api/review", { action, actor, items: items.map(({ path, id, digest }) => ({ path, id, digest })) });
+    if (result.done) toast(`${action === "accept" ? "Accepted" : "Rejected"} ${result.done} suggestion${result.done === 1 ? "" : "s"}.`);
+    void refreshWaiting();
+    return result;
+  },
+  open: (path, line) => void openLine(path, line),
+});
+
+// ---------------------------------------------------------------- deleted documents
+
+async function refreshDeleted(): Promise<void> {
+  const button = $("#deleted-btn");
+  if (!mayEdit()) { button.hidden = true; return; }
+  const { documents } = await api<{ documents: DeletedDocument[] }>("/api/deleted").catch(() => ({ documents: [] }));
+  button.hidden = documents.length === 0;
+  button.textContent = `Deleted documents (${documents.length})`;
+}
+
+async function recoverDocument(path: string, id?: string): Promise<void> {
+  await ask("/api/deleted", { doc: path, action: "recover", actor: await myName(), ...(id ? { id } : {}) });
+  toast(`${path} is back.`);
+  if (current !== path) await open(path);
+}
+
+/** Say so when the file under the open document is gone, rather than let typing go nowhere. */
+function noticeDeletion(): void {
+  $("#deleted-banner").hidden = current === null || allFiles.includes(current);
+  $("#deleted-recover").hidden = !mayEdit();
+}
+
+$("#deleted-btn").onclick = () => openDeleted({
+  list: async () => (await ask<{ documents: DeletedDocument[] }>("/api/deleted")).documents,
+  read: async ({ path, id }) => (await ask<{ content: string }>(`/api/versions?doc=${encodeURIComponent(path)}&id=${encodeURIComponent(id)}`)).content,
+  recover: recoverDocument,
+  ...(activeShareToken ? {} : { forget: async (path: string) => { await ask("/api/deleted", { doc: path, action: "forget" }); void refreshDeleted(); } }),
+});
+$("#deleted-recover").onclick = () => {
+  if (current) recoverDocument(current).catch((error: Error) => toast(error.message, true));
+};
+
+// ---------------------------------------------------------------- backups
+
+interface BackupStatus { enabled: boolean; folder?: string; lastAt?: number | null; error?: string | null }
+let backupProblem: string | null = null;
+
+/** A backup that quietly stopped is worse than none, so the owner hears about it once. */
+async function checkBackup(): Promise<void> {
+  if (activeShareToken) return;
+  const status = await api<BackupStatus>("/api/backup").catch(() => null);
+  if (!status) return;
+  if (status.error && status.error !== backupProblem) toast(`Backups are not working. ${status.error}`, true);
+  backupProblem = status.error ?? null;
+}
+
+async function backupMenu(slot: HTMLElement): Promise<void> {
+  const status = await api<BackupStatus>("/api/backup").catch(() => null);
+  if (!status) return;
+  slot.append(document.createElement("hr"), heading("Backups"));
+  if (!status.enabled) {
+    slot.append(hint("Off. To keep copies on another disk or in a synced folder, restart Quire with --backup-dir and that folder."));
+    return;
+  }
+  slot.append(
+    menuItem("Back up now", status.lastAt ? `last ${relativeTime(status.lastAt)}` : "", () => void ask<BackupStatus>("/api/backup", {})
+      .then((now) => toast(now.error ? `Backup failed. ${now.error}` : "Backed up.", Boolean(now.error)), (error: Error) => toast(error.message, true))),
+    hint(status.error ? `Not working: ${status.error}` : `Copies go to ${status.folder}`),
+  );
+}
+
 insightBtn.onclick = () => {
   openMenu(insightBtn, (panel) => {
+    if (shareRole !== "view" && shareRole !== "comment") {
+      panel.append(menuItem("Version history", "earlier text", showVersions), document.createElement("hr"));
+    }
     panel.append(heading("Provenance"));
     const slot = document.createElement("div");
     panel.append(slot);
@@ -1111,6 +1284,11 @@ insightBtn.onclick = () => {
         slot.replaceChildren();
         slot.append(hint((error as Error).message));
       }
+      if (!activeShareToken) {
+        const backups = document.createElement("div");
+        panel.append(backups);
+        await backupMenu(backups);
+      }
     })();
   });
 };
@@ -1129,12 +1307,12 @@ function renderPresence(): void {
   syncAuthors();
   const seen = new Map<number, { name: string; color: string; kind?: string }>();
   for (const [clientId, state] of provider.awareness.getStates()) {
-    const user = (state as { user?: { name: string; color: string; kind?: string } }).user;
+    const user = (state as { user?: { id?: string; name: string; color: string; kind?: string } }).user;
     if (!user) continue;
     seen.set(clientId, user);
     authorRegistry.set(`u_${clientId}`, { name: user.name, color: user.color, kind: (user.kind as "human" | "agent") ?? "human" });
     if (user.kind === "agent") {
-      authorRegistry.set(`agent-${user.name.toLowerCase().replace(/\W+/g, "-")}`, {
+      authorRegistry.set(user.id ?? `agent-${user.name.toLowerCase().replace(/\W+/g, "-")}`, {
         name: user.name, color: user.color, kind: "agent",
       });
     }
@@ -1454,16 +1632,26 @@ async function open(path: string): Promise<void> {
   // without -- a server round trip.
   persistence = new IndexeddbPersistence(`quire:${epoch}:${path}`, doc);
 
-  disconnectedText = null;
-  const nextProvider = new SyncProvider(url.toString(), doc, (connected) => {
+  const nextProvider: SyncProvider = new SyncProvider(url.toString(), doc, (connected) => {
     if (provider !== nextProvider) return;
     offline = !connected;
-    if (!connected && disconnectedText === null && ytext) disconnectedText = ytext.toString();
     setStatus(connected ? "live" : "offline", connected);
     explainConnection(connected);
-  }, () => carryAcrossRestart(path), (message) => void resyncAfterRefusal(path, message));
-  // Same host, same lineage: the sync merged everything, so there is nothing to carry.
-  nextProvider.onSynced = () => { if (provider === nextProvider) disconnectedText = null; };
+  }, () => carryAcrossRestart(path, nextProvider), (message) => {
+    if (provider === nextProvider) void resyncAfterRefusal(path, nextProvider, message);
+  });
+  // The host restarted with this document's history intact: carry on, under its new name.
+  // Offline copies from before the restart must not be reused for other documents.
+  nextProvider.onEpoch = (next) => {
+    if (provider !== nextProvider || !doc) return;
+    epoch = next;
+    const previous = persistence;
+    persistence = new IndexeddbPersistence(`quire:${epoch}:${path}`, doc);
+    void Promise.resolve(previous?.destroy()).then(() => purgeStaleOfflineStores());
+    void refreshPresence();
+    void refreshTasks();
+    void refreshActivity();
+  };
   provider = nextProvider;
   void applyCarriedText(path, nextProvider);
   // A view link may not write to the document at all; the host would refuse it, and a
@@ -1518,6 +1706,7 @@ async function open(path: string): Promise<void> {
   (window as unknown as { __quireView?: EditorView }).__quireView = view;
 
   pathEl.textContent = path;
+  noticeDeletion();
   await paintPreview();
   renderPresence();
   renderRail();
@@ -1698,8 +1887,30 @@ async function requestReview(): Promise<void> {
   }
 }
 
+function showInvite(): void {
+  openInvite(current, location.origin, {
+    context: (path) => ask<InviteContext>(`/api/invite${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+    create: async ({ role, path, hours, note, to }) => {
+      const params = new URLSearchParams({ role, hours: String(hours), by: me.name, brief: note, for: to });
+      if (path) params.set("path", path);
+      return ask<ShareInfo>(`/api/share?${params}`, {});
+    },
+    links: async () => (await ask<{ shares: ShareInfo[] }>("/api/share")).shares,
+    revoke: async (token) => {
+      const res = await fetch(`/api/share?token=${encodeURIComponent(token)}`, { method: "DELETE" }).catch(() => null);
+      if (!res?.ok) throw new Error("Could not revoke the link. It may still work.");
+    },
+    copy: copyToClipboard,
+    name: () => myName("Choose the name they will see on the invitation."),
+    open: (path, line) => void openLine(path, line),
+  });
+}
+
 shareBtn.onclick = () => {
   openMenu(shareBtn, (panel) => {
+    if (!activeShareToken) {
+      panel.append(menuItem("Invite someone", "one message, one link", showInvite), document.createElement("hr"));
+    }
     panel.append(heading("Share a link"));
 
     let role: "view" | "comment" | "edit" = "view";
@@ -2009,6 +2220,22 @@ wireResizer($("#rz-editor"), "editor", splitEl);
  * The reviewer needs no account and installs nothing: the link is the credential, and the
  * role attached to it is enforced by the server rather than by hiding buttons.
  */
+let invitation: { role: "view" | "comment" | "edit"; path: string | null; brief: string | null; requestedBy: string | null; expiresAt: number | null } | null = null;
+
+async function greet(): Promise<void> {
+  if (!invitation) return;
+  await welcome({ ...invitation, documents: allFiles.length }, me, (name) => {
+    me.name = name;
+    me.chosen = true;
+    saveIdentity(me);
+    applyIdentity();
+  }, () => $("#connect-agent").click());
+  // The address keeps working as a bookmark, without greeting them again every time.
+  const url = new URL(location.href);
+  url.searchParams.delete("invite");
+  history.replaceState(null, "", url);
+}
+
 async function applyShareLink(): Promise<void> {
   const token = activeShareToken;
   if (!token) return;
@@ -2019,15 +2246,17 @@ async function applyShareLink(): Promise<void> {
       path: string | null;
       brief: string | null;
       requestedBy: string | null;
+      expiresAt: number | null;
     }>(`/api/share/info?token=${encodeURIComponent(token)}`);
 
     shareRole = info.role;
     document.body.classList.toggle("commenting", info.role === "comment");
 
+    invitation = new URLSearchParams(location.search).has("invite") ? info : null;
     if (info.brief || info.role !== "edit") {
       const banner = $("#review-banner");
       $("#review-title").textContent = info.requestedBy
-        ? `${info.requestedBy} asked you to review this`
+        ? `${info.requestedBy} ${info.role === "edit" ? "invited you to work on this" : "asked you to review this"}`
         : info.brief
           ? "You have been asked to review this"
           : "You are viewing a shared document";
@@ -2065,8 +2294,9 @@ async function boot(): Promise<void> {
     execEnabled = info.exec ?? false;
     historyEnabled = info.history ?? false;
   } catch {
-    setStatus("server unreachable", false);
-    pathEl.textContent = "Cannot reach the Quire server. Is it still running?";
+    const problem = await diagnoseConnection(activeShareToken, withShare);
+    setStatus(problem === "expired" ? "offline" : "server unreachable", false);
+    pathEl.textContent = problem === "expired" || problem === "untrusted" ? CONNECTION_MESSAGES[problem] : "Cannot reach the Quire server. Is it still running?";
     return;
   }
 
@@ -2102,7 +2332,7 @@ async function boot(): Promise<void> {
   const events = new EventSource(withShare("/api/events"));
   events.onmessage = (message) => {
     const data = JSON.parse(message.data) as {
-      kind: string; files: string[]; path?: string; paths?: string[]; presence?: typeof vaultPresence;
+      kind: string; files: string[]; path?: string; paths?: string[]; presence?: typeof vaultPresence; from?: string; to?: string;
     };
     if (data.kind === "conversation") { if (data.path === current) void refreshConversation(); return; }
     if (data.kind === "presence" && data.presence) {
@@ -2111,8 +2341,18 @@ async function boot(): Promise<void> {
       if (following) followTick();
       return;
     }
+    if (data.kind === "renamed" && data.from && data.to) {
+      allFiles = data.files;
+      if (current === data.from) {
+        // The old address would bring back a second copy under the old name.
+        void open(data.to).then(() => toast(`Renamed to ${data.to}.`));
+      }
+      void refreshFileSearch();
+      return;
+    }
     if (data.kind === "activity") {
       void refreshTasks();
+      void refreshWaiting();
       if (activityScope === "vault" || (current && data.paths?.includes(current))) void refreshActivity();
       return;
     }
@@ -2120,6 +2360,8 @@ async function boot(): Promise<void> {
     const changed = data.files.join("\u0000") !== allFiles.join("\u0000");
     if (!changed) return;
     allFiles = data.files;
+    noticeDeletion();
+    void refreshDeleted();
     if (mode === "discover") paintGallery();
     else void refreshFileSearch();
     void refreshLinks().catch(() => {});
@@ -2128,6 +2370,11 @@ async function boot(): Promise<void> {
   void refreshPresence();
   void refreshTasks();
   void refreshActivity();
+  void refreshWaiting();
+  void refreshDeleted();
+  void checkBackup();
+  window.setInterval(() => void checkBackup(), 5 * 60_000);
+  void greet();
   // Relative times ("2 min ago") go stale on their own.
   window.setInterval(() => renderTeam(), 30_000);
 

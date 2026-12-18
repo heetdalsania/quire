@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+### Nothing lost
+
+- Save comments, pending suggestions and agent limits when they change. They were saved only
+  after the document's text next changed, so a restart could forget them, including a rule
+  that made a document read-only to agents.
+- Keep text added in another editor beside a pending suggestion. It joined the suggestion and
+  was then removed from the file. Outside edits are also no longer credited to whoever wrote
+  the text around them.
+- Notice connections that die without closing, as after sleep or a dropped tunnel. The page
+  said "live" while typing went nowhere. The host drops silent sockets too, and agents check
+  their connection before reading or writing.
+- Continue through a host restart without reloading when the host kept the document's
+  history. Offline suggestions and comments now survive as what they were. Recovery no longer
+  assumes that text typed just before a disconnect had arrived.
+- Keep resyncing after repeated refusals instead of giving up after three.
+- Keep a person's text theirs when an agent proposes deleting it. The proposal relabelled it as
+  the agent's, so after rejecting one, "Revert agent edits" would have deleted the person's words.
+- Keep saving a file that another program removes and rewrites within about a third of a second.
+  It was taken for deleted, and everything typed afterwards silently stayed off disk.
+- Keep comments and other collaboration state when a file is renamed and Quire then restarts,
+  and follow the renamed document in open tabs instead of recreating the old name.
+- Say when the open document's file has been deleted, and put deleted documents back, with what
+  was typed since. Covers files deleted while Quire was stopped. Creating a document where one
+  was deleted now works.
+- Add `--backup-dir`: verified, dated copies of the vault in another folder, each of which opens
+  as a vault of its own.
+- Add version history: local Markdown copies from just before agents, other programs, reverts
+  and restores change a document, and periodically while writing. Needs edit access, can be
+  restored in the app, and is off with `--no-persist`.
+
+### Working together
+
+- Invite someone with one message and one link, from **Share**. They type a name and are in, and
+  can set up their agent with a command that already has their link and name. Suggests the address
+  the host trusts and warns about documents that seem to contain credentials.
+- Review everything agents proposed, across documents, and accept or reject it together. Only the
+  suggestions that were shown are decided.
+- Due dates and review for tasks, in plain Markdown: `due:2026-12-20`, `review:@name` and
+  `#needs-review`. Finishing a task that names a reviewer sends it to them. `set_task` and
+  `list_tasks` support all three.
+- Follow an agent's cursor from its avatar, as already worked for people.
+- Let each teammate connect an agent when someone else's is already in the document, and tell
+  agents apart when their owners' names are in non-Latin scripts.
+
+### Security
+
+- Disconnect people using a share link when it is revoked or expires. It was only checked when
+  they connected, so someone already inside kept their access.
+- Update `ws`, DOMPurify and other bundled dependencies for new advisories, including memory
+  exhaustion in `ws` by a connected client.
+
 ### Several people at once
 
 - Resync a browser whose edit the host refused. Yjs needs a client's updates in order, so a

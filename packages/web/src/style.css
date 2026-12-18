@@ -668,12 +668,13 @@ body.focus-mode #preview > * { margin-left: auto; margin-right: auto; }
 .popover .row > label { flex: 1; color: var(--subtle); }
 .popover .row output { width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11.5px; }
 .popover input[type="range"] { width: 108px; accent-color: var(--accent); }
-.popover .seg { display: flex; gap: 2px; padding: 2px; background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--r-sm); }
-.popover .seg button {
+.seg { display: flex; gap: 2px; padding: 2px; background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--r-sm); }
+.seg button {
   flex: 1; border: 0; border-radius: 4px; padding: 4px 6px;
   background: transparent; color: var(--subtle); font-size: 11.5px; font-weight: 540;
 }
-.popover .seg button[aria-pressed="true"] { background: var(--base); color: var(--text); box-shadow: var(--shadow-sm); }
+.seg button[aria-pressed="true"] { background: var(--base); color: var(--text); box-shadow: var(--shadow-sm); }
+.popover { max-height: calc(100dvh - 76px); overflow-y: auto; }
 .popover .menu-item {
   display: flex; align-items: center; gap: 8px; width: 100%;
   border: 0; border-radius: var(--r-sm); padding: 7px 9px;
@@ -1101,3 +1102,90 @@ button.avatar[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); transf
 #name-dialog input { width: 100%; min-height: 34px; padding: 5px 8px; margin: 12px 0 16px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; }
 #name-dialog form { display: flex; justify-content: end; gap: 8px; }
 #name-dialog button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+
+#versions-dialog { width: min(880px, calc(100vw - 24px)); max-height: calc(100vh - 48px); padding: 24px; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--base); color: var(--text); }
+#versions-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+#versions-dialog h2, #name-dialog h2, #revert-dialog h2 { text-transform: none; color: var(--text); }
+#versions-dialog h2 { margin: 0 0 6px; font-size: 18px; letter-spacing: 0; }
+#versions-dialog p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--subtle); }
+.versions-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; height: min(440px, 55vh); }
+.versions-list, .versions-detail { overflow: auto; border: 1px solid var(--rule); border-radius: var(--r-md); }
+.versions-list button { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--rule); background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.versions-list button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.versions-list small { color: var(--subtle); }
+.versions-detail { padding: 10px 12px; font-size: 12.5px; line-height: 1.5; }
+.versions-detail [class^="diff-"] { font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.5em; }
+.diff-added { background: color-mix(in srgb, var(--foam) 18%, transparent); }
+.diff-removed { background: color-mix(in srgb, var(--remove) 16%, transparent); }
+.diff-gap, .diff-same { color: var(--subtle); }
+#versions-dialog .versions-problem { margin: 10px 0 0; color: var(--text); font-weight: 600; }
+.versions-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 14px; }
+.versions-actions button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); cursor: pointer; }
+.versions-actions button:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 640px) { .versions-body { grid-template-columns: 1fr; grid-template-rows: 130px minmax(0, 1fr); height: 62vh; } }
+
+/* ── dialogs: invite, welcome, review, deleted documents ──────────────── */
+
+.sheet { width: min(540px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 24px; overflow-y: auto; border: 1px solid var(--rule); border-radius: var(--r-md); background: var(--base); color: var(--text); font-size: 13px; line-height: 1.5; }
+.sheet::backdrop { background: rgb(0 0 0 / 35%); }
+.sheet h2 { margin: 0 0 8px; font-size: 18px; letter-spacing: 0; text-transform: none; color: var(--text); }
+.sheet h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 650; letter-spacing: 0; text-transform: none; color: var(--text); }
+.sheet p { margin: 0 0 10px; color: var(--subtle); }
+.sheet blockquote { margin: 0 0 12px; padding: 8px 12px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--text) 4%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet-field { display: grid; gap: 5px; margin: 12px 0; }
+.sheet-field > span { color: var(--subtle); }
+.sheet-field .seg { justify-self: start; }
+.sheet input:not([type="checkbox"]), .sheet select, .sheet textarea { width: 100%; min-height: 34px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; resize: vertical; }
+.sheet .sheet-note { margin: -4px 0 10px; font-size: 12px; }
+.sheet .sheet-note:empty, .sheet .sheet-problem:empty { display: none; }
+.sheet .sheet-problem { margin: 12px 0 0; color: var(--text); font-weight: 600; }
+.sheet-warning { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--rule); border-left: 3px solid var(--remove); border-radius: 4px; }
+.sheet-warning p { margin: 4px 0 6px; }
+.sheet-warning ul { margin: 0; padding-left: 18px; }
+.sheet [hidden] { display: none; }
+.sheet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; }
+.sheet .seg button { white-space: nowrap; }
+@media (max-width: 480px) { .sheet-grid { grid-template-columns: 1fr; } }
+/* Always in reach, however much there is above it. */
+.sheet-actions { position: sticky; bottom: -24px; display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin: 14px -24px -24px; padding: 12px 24px 24px; background: var(--base); }
+.invite-copy { display: flex; gap: 8px; margin-top: 8px; }
+.sheet-actions button, .invite-link button, .invite-copy button { min-height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.sheet-actions button.primary { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--surface)); font-weight: 600; }
+.sheet-actions button:disabled { opacity: .5; cursor: default; }
+.linklike { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+.invite-result .sheet-note { margin: 6px 0 0; }
+.invite-link { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.invite-link small { display: block; color: var(--subtle); }
+
+#review-dialog { width: min(760px, calc(100vw - 24px)); }
+.review-filter .seg { flex-wrap: wrap; justify-content: start; margin-bottom: 10px; }
+.review-filter .seg button { flex: none; }
+.review-list { max-height: 56vh; overflow-y: auto; }
+.review-card { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--rule); }
+.review-card input { margin-top: 4px; accent-color: var(--accent); }
+.review-meta { display: flex; justify-content: space-between; gap: 10px; }
+.review-card .review-reason { margin: 2px 0 6px; }
+.review-card del, .review-card ins { display: block; margin-top: 4px; padding: 5px 8px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; text-decoration: none; }
+.review-card del { background: color-mix(in srgb, var(--remove) 16%, transparent); text-decoration: line-through; }
+.review-card ins { background: color-mix(in srgb, var(--foam) 18%, transparent); }
+#review-all { width: 100%; min-height: 32px; margin: -4px 0 10px; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+#review-all[hidden], #deleted-btn[hidden] { display: none; }
+
+#deleted-dialog { width: min(820px, calc(100vw - 24px)); }
+.deleted-preview { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); }
+#deleted-btn { margin: 4px 12px 8px; padding: 5px 8px; border: 0; background: none; color: var(--subtle); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+#deleted-btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+#deleted-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 14px; padding: 8px 12px; border: 1px solid var(--rule); border-left: 3px solid var(--remove); border-radius: var(--r-md); font-size: 12.5px; line-height: 1.45; background: color-mix(in srgb, var(--surface) 80%, var(--base)); }
+#deleted-banner[hidden] { display: none; }
+#deleted-banner button { flex: none; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 4px 9px; font: inherit; cursor: pointer; }
+
+.task-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.task-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.task-open:hover .task-tags { text-decoration: none; }
+.task-tags i { padding: 0 6px; border-radius: 3px; font-size: 11px; font-style: normal; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--subtle); }
+.task-tags i.late { background: color-mix(in srgb, var(--remove) 18%, transparent); color: var(--text); font-weight: 600; }
+.task-tags i.review { background: color-mix(in srgb, var(--agent) 22%, transparent); color: var(--text); }
+.task-more { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--subtle); cursor: pointer; }
+.task-more:hover, .task-more:focus-visible { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+.task-date { display: flex; align-items: center; gap: 6px; }
+.task-date input { border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; padding: 3px 6px; }

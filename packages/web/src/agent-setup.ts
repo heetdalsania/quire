@@ -30,18 +30,35 @@ export function sharedAgentOrigin(href: string): SharedAgentOrigin | null {
   } catch { return null; }
 }
 
-export function agentConfiguration(client: AgentClient, platform: AgentPlatform, origin: string, shareToken?: string): string {
+/** The part of a name that is safe in any shell: letters, digits, and . _ - */
+const firstName = (person: string | null): string =>
+  (person ?? "").trim().split(/\s/)[0]!.replace(/[^\p{L}\p{N}._-]/gu, "");
+
+/** "Arun's Codex" rather than a third "Codex". */
+export function agentName(client: AgentClient, person: string | null): string {
+  const name = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" }[client];
+  const first = firstName(person);
+  return first ? `${first}'s ${name}` : name;
+}
+
+/** Someone else's agent being here does not mean this person's is. */
+export function hasOwnAgent(agents: AgentPresence[], person: string | null, shared: boolean): boolean {
+  const first = firstName(person);
+  return agents.some((agent) => !shared || (first !== "" && agent.name.startsWith(`${first}'s `)));
+}
+
+export function agentConfiguration(client: AgentClient, platform: AgentPlatform, origin: string, shareToken?: string, person: string | null = null): string {
   const shared = shareToken ? sharedAgentOrigin(`${origin}/?share=${encodeURIComponent(shareToken)}`) : null;
   const safeOrigin = shared?.origin ?? localAgentOrigin(origin);
   if (!safeOrigin) throw new Error("Localhost or shared session required");
-  const name = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" }[client];
+  const name = agentName(client, person);
   const args = ["-y", "-p", "quiredocs@latest", "quire-mcp", "--url", safeOrigin, "--name", name];
   if (shared) args.push("--share", shared.token);
   if (client === "cursor") return JSON.stringify({ mcpServers: { quire: {
     command: platform === "windows" ? "cmd" : "npx",
     args: platform === "windows" ? ["/c", "npx", ...args] : args,
   } } }, null, 2);
-  // All variable command fields are validated origins or closed-set client names.
+  // All variable command fields are validated origins, client names, or letters and digits.
   return `${client} mcp add quire -- ${platform === "windows" ? "cmd /c " : ""}npx -y -p quiredocs@latest quire-mcp --url "${safeOrigin}" --name "${name}"${shared ? ` --share ${shared.token}` : ""}`;
 }
 
@@ -83,7 +100,7 @@ export async function checkAgentAccess(
 }
 
 export function wireAgentSetup(button: HTMLButtonElement, state: () => {
-  path: string | null; connected: boolean; agents: AgentPresence[];
+  path: string | null; connected: boolean; agents: AgentPresence[]; person: string | null;
 }): { refresh: () => void } {
   let dialog: HTMLDialogElement | null = null;
   let client: AgentClient = "claude";
@@ -102,7 +119,7 @@ export function wireAgentSetup(button: HTMLButtonElement, state: () => {
       checkedPath = now.path;
       access = null;
     }
-    button.hidden = now.connected && now.agents.length > 0;
+    button.hidden = now.connected && hasOwnAgent(now.agents, now.person, new URLSearchParams(location.search).has("share"));
     button.textContent = t("Connect agent");
     if (status) status.textContent = !now.path ? t("No document selected") : !now.connected ? t("Connection unavailable") :
       now.agents.length ? now.agents.map((agent) =>
@@ -168,7 +185,7 @@ export function wireAgentSetup(button: HTMLButtonElement, state: () => {
       const config = document.createElement("textarea");
       config.readOnly = true;
       config.spellcheck = false;
-      const updateConfig = (): void => { config.value = agentConfiguration(client, platform, origin, shared?.token); };
+      const updateConfig = (): void => { config.value = agentConfiguration(client, platform, origin, shared?.token, state().person); };
       field("Client", select<AgentClient>([["claude", "Claude Code"], ["codex", "Codex"], ["cursor", "Cursor (.cursor/mcp.json)"]], client, (value) => { client = value; updateConfig(); }));
       field("Platform", select<AgentPlatform>([["posix", "macOS / Linux / WSL"], ["windows", "Windows"]], platform, (value) => { platform = value; updateConfig(); }));
       field("Configuration", config);

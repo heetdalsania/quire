@@ -70,6 +70,24 @@ the vault. That directory is an implementation detail: deleting it loses the col
 layer and nothing else, and your prose is untouched. Add it to `.gitignore` unless you
 deliberately want to share attribution history. `--no-persist` turns it off entirely.
 
+Version history keeps earlier copies of documents as plain Markdown in `.quire/versions/`, with
+owner-only permissions on POSIX and a nested `.gitignore`. Text deleted from a document can
+remain there until it is thinned out; delete the folder to remove it. Reading it through Quire
+requires edit access. `--no-persist` keeps no copies. The last text of a deleted document is
+kept the same way until the owner removes it under **Deleted documents**, or deletes the folder.
+
+`--backup-dir` writes unencrypted copies of the documents, collaboration state and version
+history to the folder you name, with owner-only permissions where the disk supports them. Who
+can read them after that is up to that disk or sync service. Removing text from the vault does
+not remove it from backups already made.
+
+## Invitations
+
+An invitation link is the credential: anyone holding it has its access until it expires or is
+revoked, which also ends connections already open within about 30 seconds of expiry and at once
+on revocation. The check for passwords and keys before inviting recognises a few common shapes
+in current documents. It does not read version history, and finding nothing proves nothing.
+
 ## Known limitations
 
 ### Native Codex handoff

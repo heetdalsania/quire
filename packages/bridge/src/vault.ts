@@ -104,6 +104,8 @@ export class Vault extends EventEmitter {
   private readonly dirtyState = new Set<string>();
   private stateTimer: NodeJS.Timeout | null = null;
   private stateWrite: Promise<void> = Promise.resolve();
+  /** Documents with saved state whose files were gone when the vault opened, as last known. */
+  readonly lostWhileStopped: Array<{ path: string; content: string }> = [];
 
   private constructor(options: VaultOptions) {
     super();
@@ -172,8 +174,20 @@ export class Vault extends EventEmitter {
     }
 
     if (this.store) {
-      // Sidecars for documents that no longer exist would accumulate forever.
-      await this.store.prune(new Set(this.handles.keys()));
+      // Sidecars for documents that no longer exist would accumulate forever. They may hold
+      // the only copy of a file deleted while Quire was stopped, so read them out first.
+      const live = new Set(this.handles.keys());
+      for (const path of await this.store.orphans(live)) {
+        const saved = await this.store.load(path);
+        if (!saved || !isContainedPath(path)) continue;
+        const handle = new DocHandle(path);
+        try {
+          restoreInto(handle.doc, saved, DISK_ORIGIN);
+          this.lostWhileStopped.push({ path, content: handle.getContent() });
+        } catch { /* Unreadable state has nothing to offer. */ }
+        handle.destroy();
+      }
+      await this.store.prune(live);
     }
   }
 
@@ -219,6 +233,22 @@ export class Vault extends EventEmitter {
       out.push(path);
     }
     return out.sort();
+  }
+
+  /**
+   * Put a document whose file was deleted back among the living, under the same CRDT.
+   *
+   * Nothing is written until the caller persists it or the next edit lands. A fresh
+   * document would be wrong here: a tab that still has the old one open would merge its
+   * copy in as new text, and everything would appear twice.
+   */
+  undelete(relPath: string): DocHandle {
+    const handle = this.getDoc(relPath);
+    if (handle.deleted) {
+      handle.deleted = false;
+      handle.lastDiskContent = null;
+    }
+    return handle;
   }
 
   /** Force every pending write to disk and wait for it. Essential for deterministic tests. */
@@ -271,6 +301,9 @@ export class Vault extends EventEmitter {
 
   private bind(handle: DocHandle): void {
     handle.doc.on("update", (_update: Uint8Array, origin: unknown) => {
+      // Comments, proposals and agent limits never change the file, so waiting for a file
+      // write to save them meant a restart could forget them -- including a read-only rule.
+      this.scheduleStateSave(handle.path);
       // The loop breaker: never write back something that just came from disk.
       if (origin === DISK_ORIGIN) return;
       this.scheduleWrite(handle.path);
@@ -383,9 +416,10 @@ export class Vault extends EventEmitter {
       throw err;
     }
 
+    const previous = handle.lastDiskContent;
     handle.lastDiskContent = content;
     this.scheduleStateSave(relPath);
-    this.emit("doc:written", { path: relPath, bytes: Buffer.byteLength(content) });
+    this.emit("doc:written", { path: relPath, bytes: Buffer.byteLength(content), previous });
   }
 
   // -------------------------------------------------------------- read pipeline
@@ -458,6 +492,13 @@ export class Vault extends EventEmitter {
     const content = await this.readDoc(abs, relPath);
     if (content === null) return;
 
+    // The file is back under its own name: it was replaced, not deleted.
+    const replaced = this.pendingUnlinks.get(relPath);
+    if (replaced) {
+      clearTimeout(replaced.timer);
+      this.pendingUnlinks.delete(relPath);
+    }
+
     // An unlink followed by an add with identical content is a rename, not a delete.
     for (const [oldPath, pending] of this.pendingUnlinks) {
       if (pending.content === content) {
@@ -468,7 +509,7 @@ export class Vault extends EventEmitter {
         pending.handle.lastDiskContent = content;
         pending.handle.deleted = false;
         this.handles.set(relPath, pending.handle);
-        this.emit("doc:rename", { from: oldPath, to: relPath });
+        this.renamed(oldPath, relPath);
         return;
       }
     }
@@ -492,7 +533,7 @@ export class Vault extends EventEmitter {
         candidate.lastDiskContent = content;
         candidate.deleted = false;
         this.handles.set(relPath, candidate);
-        this.emit("doc:rename", { from: oldPath, to: relPath });
+        this.renamed(oldPath, relPath);
         return;
       }
     }
@@ -510,7 +551,9 @@ export class Vault extends EventEmitter {
         return;
       }
 
+      const previous = existing.getContent();
       if (existing.applyFromDisk(content)) {
+        this.emit("doc:external", { path: relPath, previous });
         this.emit("doc:change", { path: relPath, source: "disk" });
       }
       return;
@@ -528,6 +571,14 @@ export class Vault extends EventEmitter {
     this.emit("doc:open", { path: relPath });
   }
 
+  /** Comments and the rest of the saved state follow a document to its new name. */
+  private renamed(from: string, to: string): void {
+    this.dirtyState.delete(from);
+    this.scheduleStateSave(to);
+    void this.store?.rename(from, to).catch(() => {});
+    this.emit("doc:rename", { from, to });
+  }
+
   private async onChange(abs: string): Promise<void> {
     const relPath = this.toRel(abs);
     if (!relPath || !this.isDocument(relPath)) return;
@@ -543,7 +594,9 @@ export class Vault extends EventEmitter {
     // Fast path: this is the echo of our own write, or disk already agrees with us.
     if (content === handle.lastDiskContent && content === handle.getContent()) return;
 
+    const previous = handle.getContent();
     if (handle.applyFromDisk(content)) {
+      this.emit("doc:external", { path: relPath, previous });
       this.emit("doc:change", { path: relPath, source: "disk" });
     }
   }
@@ -580,17 +633,21 @@ export class Vault extends EventEmitter {
       handle.lastDiskContent = recent.content;
       handle.deleted = false;
       this.handles.set(newPath, handle);
-      void this.store?.rename(relPath, newPath);
-      this.emit("doc:rename", { from: relPath, to: newPath });
+      this.renamed(relPath, newPath);
       return;
     }
 
     // Otherwise hold briefly: the matching add may still be on its way.
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      // A file that is there again has an event of its own on the way.
+      const back = await this.fileExists(relPath);
+      if (this.closed || this.pendingUnlinks.get(relPath)?.timer !== timer) return;
       this.pendingUnlinks.delete(relPath);
+      if (back) return;
+      const content = handle.getContent();
       handle.deleted = true;
       void this.store?.forget(relPath);
-      this.emit("doc:delete", { path: relPath });
+      this.emit("doc:delete", { path: relPath, content });
     }, this.opts.renameGraceMs);
     timer.unref?.();
 

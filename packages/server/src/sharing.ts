@@ -109,7 +109,8 @@ export class ShareRegistry {
     if (!share) return null;
     if (share.expiresAt !== null && Date.now() > share.expiresAt) {
       this.shares.delete(token);
-      this.persist();
+      // Expiry is checked again after a restart, so failing to save it changes nothing.
+      try { this.persist(); } catch { /* See above. */ }
       return null;
     }
     return share;

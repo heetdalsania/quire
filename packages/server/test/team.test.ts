@@ -86,7 +86,7 @@ describe("tasks in plain Markdown", () => {
 
   it("finds a task by its text after lines above it moved", () => {
     const markdown = "intro\n\nadded later\n- [ ] Ship it\n";
-    expect(locateTask(markdown, 2, "- [ ] Ship it")).toEqual({ offset: "intro\n\nadded later\n- [".length, done: false });
+    expect(locateTask(markdown, 2, "- [ ] Ship it")).toMatchObject({ start: "intro\n\nadded later\n".length, task: { done: false } });
     expect(locateTask(markdown, 2, "- [ ] Gone")).toBeNull();
     expect(locateTask("```\n- [ ] Ship it\n```\n", 2, "- [ ] Ship it")).toBeNull();
   });
@@ -169,6 +169,19 @@ describe("activity", () => {
     }).toEqual(["Ann/browser/5", "Claude/mcp/12"]);
   });
 
+  it("does not call opening a document a comment, and does record a real one", async () => {
+    const ann = await peer("plan.md", { id: "u_ann001", name: "Ann" });
+    ann.doc.getMap("authors").set("u_ann001", { name: "Ann", color: "#2f9e44", kind: "human" });
+    await new Promise((r) => setTimeout(r, 200));
+    const kinds = async () => (await get<{ events: Array<{ kind: string }> }>("/api/activity?doc=plan.md")).events.map((e) => e.kind);
+    expect(await kinds()).toEqual(["joined"]);
+    const { CommentStore } = await import("@quire/bridge");
+    new CommentStore(ann.doc).add({ text: ann.text, from: 0, to: 4, body: "Why?", authorId: "u_ann001", authorName: "Ann" });
+    await expect.poll(kinds).toEqual(["comment", "joined"]);
+    ann.text.delete(0, 2);
+    await expect.poll(kinds).toEqual(["edit", "comment", "joined"]);
+  });
+
   it("records refusals so a team can see what did not land", async () => {
     const view = await share("view");
     const reader = await peer("plan.md", { id: "u_view01", name: "Reader" }, view);
@@ -210,5 +223,26 @@ describe("presence colours", () => {
     ann.awareness.setLocalStateField("user", { id: "u_ann001", name: "Ann", kind: "human", color: "url(https://example.invalid/track)" });
     await expect.poll(async () => (await get<{ presence: Record<string, Array<{ color: string }>> }>("/api/presence")).presence["plan.md"]?.[0]?.color)
       .toBe("#888888");
+  });
+});
+
+describe("heartbeat", () => {
+  it("drops someone whose connection died without closing", async () => {
+    await server.close();
+    server = await QuireServer.start({ root: dir, port: 0, git: false, heartbeatMs: 100 });
+    base = `http://127.0.0.1:${server.port}`;
+    const { connect } = await import("node:net");
+    const here = await peer("plan.md", { id: "u_here01", name: "Here" });
+    // A raw socket that completes the handshake and then never answers anything again.
+    const dead = connect(server.port, "127.0.0.1");
+    dead.on("error", () => {});
+    dead.write(`GET /sync?doc=plan.md HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+    const room = () => server.rooms.get("plan.md")!;
+    await expect.poll(() => room().size).toBe(2);
+    await expect.poll(() => room().size, { timeout: 2000 }).toBe(1);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(room().people().map((p) => p.name)).toEqual(["Here"]);
+    here.close();
+    dead.destroy();
   });
 });

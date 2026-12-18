@@ -181,3 +181,40 @@ describe("team tools", () => {
     await expect.poll(async () => (await call(a, "list_activity", { path: "plan.md" })).text).toMatch(/edit plan\.md Beta \(agent, via mcp\) \+\d+/);
   });
 });
+
+describe("an agent whose connection goes silent", () => {
+  it("reads and writes the host's current document once it can reach it again", async () => {
+    const { connect, createServer } = await import("node:net");
+    await startServer();
+    let silent = false;
+    const sockets = new Set<import("node:net").Socket>();
+    const proxy = createServer((client) => {
+      const upstream = connect(port, "127.0.0.1");
+      // Silence belongs to the connection, as when a tunnel drops one: new ones still work.
+      let dead = false;
+      sockets.add(client); sockets.add(upstream);
+      client.on("data", (d) => { dead ||= silent; if (!dead) upstream.write(d); });
+      upstream.on("data", (d) => { dead ||= silent; if (!dead) client.write(d); });
+      for (const s of [client, upstream]) s.on("error", () => {});
+      client.on("close", () => upstream.destroy());
+    });
+    await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
+    const real = port;
+    port = (proxy.address() as { port: number }).port;
+    const a = await agent("Alpha");
+    port = real;
+    expect((await call(a, "read_document", { path: "plan.md" })).text).toContain("Intro.");
+
+    silent = true;
+    server.vault.getDoc("plan.md").text.insert(0, "Changed meanwhile.\n");
+    await sleep(200);
+    silent = false;
+    const read = await call(a, "read_document", { path: "plan.md" });
+    expect(read.text).toContain("Changed meanwhile.");
+    const wrote = await call(a, "append_document", { path: "plan.md", text: "\nBack again.\n" });
+    expect(wrote.ok, wrote.text).toBe(true);
+    await expect.poll(() => onDisk("plan.md")).toContain("Back again.");
+    for (const s of sockets) s.destroy();
+    await new Promise((done) => proxy.close(done));
+  }, 30_000);
+});

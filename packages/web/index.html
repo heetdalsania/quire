@@ -52,6 +52,7 @@
       </div>
 
       <nav id="files" aria-label="Documents"></nav>
+      <button id="deleted-btn" hidden>Deleted documents</button>
       <nav id="categories" aria-label="Categories" hidden></nav>
 
       <section id="backlinks-panel" hidden>
@@ -132,6 +133,10 @@
       </div>
 
       <div id="connection-banner" role="status" hidden></div>
+      <div id="deleted-banner" role="alert" hidden>
+        <span>This file was deleted on the host's computer. What you type here is not being saved.</span>
+        <button id="deleted-recover">Put it back</button>
+      </div>
       <div id="follow-bar" hidden>
         <span id="follow-text"></span>
         <button id="follow-stop">Stop following</button>
@@ -169,6 +174,7 @@
       </button>
       <section>
         <h2>Suggestions <span id="sug-count" class="count">0</span></h2>
+        <button id="review-all" hidden>Review everything</button>
         <div id="suggestions"></div>
       </section>
       <section>
