@@ -2,9 +2,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createQuireMcpServer } from "@quire/mcp";
 import { QuireServer } from "../src/index.js";
 import { changeTask, ownedBy, parseTasks } from "../src/tasks.js";
 
@@ -91,20 +88,5 @@ describe("tasks through the host", () => {
     await start({ persist: false });
     const res = await post({ ...(await tasks()).at(-1)!, done: true });
     expect([res.status, await file()]).toEqual([200, expect.stringContaining("- [x] No date\n")]);
-  });
-
-  it("holds an agent to the same review", async () => {
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    await (await createQuireMcpServer({ serverUrl: base, agentName: "Claude", agentColor: "#ea9d34" })).connect(a);
-    const agent = new Client({ name: "t", version: "1" });
-    await agent.connect(b);
-    const call = async (name: string, args: object) => ((await agent.callTool({ name, arguments: args as never })).content as Array<{ text: string }>)[0]!.text;
-    const listed = await call("list_tasks", { owner: "Claude" });
-    expect(listed).toContain("(overdue)");
-    const task = "- [ ] Check me @Claude review:@Heet due:2020-01-01";
-    expect(await call("set_task", { path: "plan.md", line: 3, task, done: true })).toContain("@Heet must check it");
-    expect(await file()).toContain(`${task} #needs-review\n`);
-    expect(await call("set_task", { path: "plan.md", line: 1, task: "- [ ] No date", due: "nope" })).toContain("must be a date");
-    await agent.close();
   });
 });

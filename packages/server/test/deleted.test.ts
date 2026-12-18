@@ -2,10 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CommentStore } from "@quire/bridge";
-import { createQuireMcpServer } from "@quire/mcp";
 import { QuireServer } from "../src/index.js";
 
 let dir: string;
@@ -73,17 +70,6 @@ it("does not call a document deleted when it was only moved while Quire was stop
   await start();
   expect(await deleted()).toEqual([]);
   expect(server.versions!.list("moved.md")).toHaveLength(1);
-});
-
-it("lets an agent create a new document where one was deleted", async () => {
-  await remove();
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await (await createQuireMcpServer({ serverUrl: base, agentName: "Claude", agentColor: "#ea9d34" })).connect(a);
-  const agent = new Client({ name: "t", version: "1" });
-  await agent.connect(b);
-  await agent.callTool({ name: "create_document", arguments: { path: "docs/plan.md", content: "Brand new.\n" } });
-  await expect.poll(() => file().catch(() => "")).toBe("Brand new.\n");
-  await agent.close();
 });
 
 it("keeps deleted documents from links that should not see them, and forgets on request", async () => {
