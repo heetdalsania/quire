@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createQuireMcpServer } from "@quire/mcp";
+import { CommentStore } from "@quire/bridge";
 import { QuireServer } from "@quire/server";
 
 /** Seeing what changed, approving a version, and handing feedback to an agent. */
@@ -85,6 +86,18 @@ test("an approval shows when the text has moved on, and what moved", async ({ pa
   await named(guest, "Arun");
   await guest.goto(`${base}/?doc=plan.md&share=${reviewer.token}`);
   await live(guest);
+  // A reviewer's link is for commenting, so commenting and replying have to work through it.
+  await guest.locator(".cm-line", { hasText: "The team is small." }).click();
+  await guest.locator(".cm-content").press("Home");
+  await guest.locator(".cm-content").press("Shift+End");
+  await guest.getByRole("button", { name: "Comment on selection" }).click();
+  await guest.getByPlaceholder("What needs saying?").fill("How small?");
+  await guest.locator(".composer").getByRole("button", { name: "Comment", exact: true }).click();
+  await guest.locator("#comments .card").getByLabel("Reply to this comment").fill("Three people.");
+  await guest.locator("#comments .card").getByRole("button", { name: "Reply", exact: true }).click();
+  await expect.poll(() => new CommentStore(server.vault.getDoc("plan.md").doc).list().map((t) => [t.body, t.replies.map((r) => r.body)]))
+    .toEqual([["How small?", ["Three people."]]]);
+  await expect(guest.locator("#connection-banner")).toBeHidden();
   await guest.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(guest.locator(".signoff.current")).toHaveText(/Arun approved this version/);
   await expect(guest.getByRole("button", { name: "Approved by you" })).toBeDisabled();

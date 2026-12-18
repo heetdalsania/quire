@@ -48,6 +48,11 @@
 
 ### Feedback and approval
 
+- Let people and agents with a comment link actually comment. Since comment-only links were
+  added, the host took a new comment, a reply or resolving a thread for an edit to the
+  document, refused it, and the reviewer's page started over. The check could not place a
+  comment's fields, which are created in the same update as the comment itself.
+
 - See what changed in a document since you last opened it, as a redline of the changed
   paragraphs, with who changed them.
 - Sign off a version. An approval shows as out of date when the text changes, with what changed.

@@ -145,7 +145,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       return (error as Error).message;
     }
     const notices = session.notices.splice(0);
-    return notices.length > 0 ? notices.join(" ") : null;
+    // One refused edit can be refused twice, once per update it took; say it once.
+    return notices.length > 0 ? [...new Set(notices)].join(" ") : null;
   };
 
   /** Wrap a handler so a thrown error becomes a tool error rather than a transport fault. */

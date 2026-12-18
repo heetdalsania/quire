@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { contentDigest, insertAttributed, isCommentOnlyUpdate, proposeDelete, SignoffStore } from "../src/index.js";
+import { CommentStore, contentDigest, insertAttributed, isCommentOnlyUpdate, proposeDelete, SignoffStore } from "../src/index.js";
 
 const setup = (content = "# Plan\n\nShip on Friday.\n") => {
   const doc = new Y.Doc();
@@ -54,4 +54,38 @@ it("fingerprints text the same way everywhere", () => {
   expect(contentDigest("abc")).toBe(contentDigest("abc"));
   expect(contentDigest("abc")).not.toBe(contentDigest("abd"));
   expect(contentDigest("")).toMatch(/^[0-9a-f]{16}$/);
+});
+
+it("lets a comment link add, answer and resolve threads, which are nested maps", () => {
+  const { doc, text } = setup();
+  const remote = new Y.Doc();
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(doc));
+  const step = (change: (store: CommentStore) => void): boolean => {
+    const before = Y.encodeStateVector(remote);
+    change(new CommentStore(remote));
+    const update = Y.encodeStateAsUpdate(remote, before);
+    const allowed = isCommentOnlyUpdate(update, doc);
+    Y.applyUpdate(doc, update);
+    return allowed;
+  };
+  let id = "";
+  expect(step((s) => { id = s.add({ text: remote.getText("content"), from: 0, to: 6, body: "Why?", authorId: "a", authorName: "A" }); })).toBe(true);
+  expect(step((s) => s.reply(id, "Because.", "b", "B"))).toBe(true);
+  expect(step((s) => s.setResolved(id, true))).toBe(true);
+  expect(new CommentStore(doc).list()[0]).toMatchObject({ resolved: true, replies: [expect.objectContaining({ body: "Because." })] });
+  expect(text.toString()).toBe("# Plan\n\nShip on Friday.\n");
+});
+
+it("still refuses nested writes anywhere but comments", () => {
+  const { doc } = setup();
+  const remote = new Y.Doc();
+  Y.applyUpdate(remote, Y.encodeStateAsUpdate(doc));
+  const before = Y.encodeStateVector(remote);
+  const nested = new Y.Map<unknown>();
+  remote.getArray("agentReverts").push([nested]);
+  nested.set("restored", true);
+  expect(isCommentOnlyUpdate(Y.encodeStateAsUpdate(remote, before), doc)).toBe(false);
+  const later = Y.encodeStateVector(remote);
+  remote.getText("content").insert(0, "x");
+  expect(isCommentOnlyUpdate(Y.encodeStateAsUpdate(remote, later), doc)).toBe(false);
 });
