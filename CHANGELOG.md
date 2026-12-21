@@ -46,6 +46,28 @@
 - Let each teammate connect an agent when someone else's is already in the document, and tell
   agents apart when their owners' names are in non-Latin scripts.
 
+### Feedback and approval
+
+- Saving a document's comments and authorship could fail when two saves overlapped, or a
+  save met a rename: both used one temporary file, and the slower save found it gone. On
+  Windows a save could also fail outright while anything else had the file open. Each save
+  now has its own temporary file, and Windows retries for a moment.
+
+- Let people and agents with a comment link actually comment. Since comment-only links were
+  added, the host took a new comment, a reply or resolving a thread for an edit to the
+  document, refused it, and the reviewer's page started over. The check could not place a
+  comment's fields, which are created in the same update as the comment itself.
+
+- See what changed in a document since you last opened it, as a redline of the changed
+  paragraphs, with who changed them.
+- Sign off a version. An approval shows as out of date when the text changes, with what changed.
+  Comment links can approve; agents cannot, and `check_signoff` lets them check before acting.
+- Reply to comments in the browser. Hand open comments to any agent, or a chosen one, in one
+  click. Agents answer with `reply_to_comment` and only resolve comments given to them.
+- `list_assignments` lists only comments for the calling agent or for any agent. It used to list
+  every assigned comment to every agent, so two agents could do the same work, and **Assign**
+  always chose whichever agent happened to be listed first.
+
 ### Security
 
 - Disconnect people using a share link when it is revoked or expires. It was only checked when

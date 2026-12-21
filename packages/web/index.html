@@ -137,6 +137,10 @@
         <span>This file was deleted on the host's computer. What you type here is not being saved.</span>
         <button id="deleted-recover">Put it back</button>
       </div>
+      <div id="since-banner" role="status" hidden>
+        <span id="since-text"></span>
+        <span class="since-actions"><button id="since-show">See what changed</button><button id="since-seen">Mark as seen</button></span>
+      </div>
       <div id="follow-bar" hidden>
         <span id="follow-text"></span>
         <button id="follow-stop">Stop following</button>
@@ -172,13 +176,17 @@
       <button id="close-rail" class="panel-close rail-close" aria-label="Hide comments and suggestions" title="Hide panel (Cmd+Shift+\)">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
       </button>
+      <section id="signoff-section">
+        <h2>Sign-off</h2>
+        <div id="signoffs"></div>
+      </section>
       <section>
         <h2>Suggestions <span id="sug-count" class="count">0</span></h2>
         <button id="review-all" hidden>Review everything</button>
         <div id="suggestions"></div>
       </section>
       <section>
-        <h2>Comments <span id="cmt-count" class="count">0</span></h2>
+        <h2>Comments <span id="cmt-count" class="count">0</span><button id="hand-comments" class="h2-action" hidden>Hand to an agent</button></h2>
         <div id="comments"></div>
       </section>
       <section id="tasks-section">

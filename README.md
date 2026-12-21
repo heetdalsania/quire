@@ -105,7 +105,9 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Attribution** | Every span carries its author. Toggle **Authors** to tint text by who wrote it |
 | **Suggest mode** | Agent edits can be proposed rather than applied. They show inline, and never reach disk until accepted |
 | **Revert by author** | Remove one agent's contributions without touching the paragraph you wrote beside them |
-| **Comments** | Anchored to text ranges, survive concurrent edits, and are flagged rather than dropped when their anchor is deleted |
+| **Comments** | Anchored to text ranges, survive concurrent edits, and are flagged rather than dropped when their anchor is deleted. Reply in the thread, or hand open comments to an agent in one click: it answers in the thread or proposes new wording |
+| **What changed since you were last here** | Come back to a document and see the edits made while you were away, as a redline of the changed paragraphs rather than a line diff, with who made them |
+| **Sign-off** | Approve a version. Everyone sees when the text has changed since, and exactly what changed. Reviewers with a comment link can approve; agents cannot, and can check whether a plan is approved before acting on it |
 | **Wiki-links** | `[[links]]`, backlinks panel, unresolved links flagged |
 | **Search** | ripgrep-backed, with an in-process fallback |
 | **Mermaid** | Rendered in the live preview |
@@ -205,7 +207,9 @@ plan; that is separate from Quire, which remains free and local.
 
 Tools include `list_documents`, `read_document`, `edit_document` (with `suggest`), `append_document`,
 `list_suggestions`, `list_comments`, `add_comment`, `search_vault`, and for teams `list_tasks`,
-`set_task`, `list_activity` and `who_is_here`. An agent asked to "pick up anything assigned to
+`set_task`, `list_activity` and `who_is_here`. Feedback goes through `list_assignments`,
+`reply_to_comment` and `answer_assignment`, and `check_signoff` says whether a document is still
+what a person approved. An agent asked to "pick up anything assigned to
 @Claude" can find those checkboxes, do the work, and tick them as itself.
 
 For a remote teammate's agent, create an edit share link and pass its capability privately as

@@ -1,9 +1,10 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ANY_AGENT, CommentStore, SignoffStore } from "@quire/bridge";
 import { QuireServer } from "@quire/server";
 import { createQuireMcpServer } from "../src/index.js";
 
@@ -42,4 +43,43 @@ it("lets an agent create a new document where one was deleted", async () => {
   await expect.poll(async () => ((await (await fetch(`http://127.0.0.1:${server.port}/api/deleted`)).json()) as { documents: unknown[] }).documents).toHaveLength(1);
   await call("create_document", { path: "plan.md", content: "Brand new.\n" });
   await expect.poll(() => file().catch(() => "")).toBe("Brand new.\n");
+});
+
+describe("comments as an agent's to-do list", () => {
+  const thread = async (assignedTo: string | null, by = "u_heet") => {
+    const handle = server.vault.getDoc("plan.md");
+    const store = new CommentStore(handle.doc);
+    const id = store.add({ text: handle.text, from: 6, to: 13, body: "Why no date?", authorId: by, authorName: "Heet" });
+    if (assignedTo) store.assign(id, assignedTo);
+    return { id, store };
+  };
+
+  it("lists only what is for this agent, and the first to answer takes an open one", async () => {
+    const forOther = await thread("agent-codex");
+    const forAny = await thread(ANY_AGENT);
+    const listed = await call("list_assignments", {});
+    expect(listed).toContain(forAny.id);
+    expect(listed).not.toContain(forOther.id);
+    expect(await call("reply_to_comment", { path: "plan.md", thread_id: forAny.id, body: "Added one.", resolve: true })).toBe(`Replied on ${forAny.id} and resolved it.`);
+    const [answered] = forAny.store.list().filter((t) => t.id === forAny.id);
+    expect(answered).toMatchObject({ assignedTo: "agent-claude", resolved: true, replies: [expect.objectContaining({ authorName: "Claude", body: "Added one." })] });
+    expect(await call("list_assignments", {})).toBe("Nothing assigned.");
+  });
+
+  it("answers a person's question without closing it for them", async () => {
+    const { id, store } = await thread(null);
+    expect(await call("reply_to_comment", { path: "plan.md", thread_id: id, body: "Friday.", resolve: true })).toContain("Only a thread assigned to you");
+    expect(await call("reply_to_comment", { path: "plan.md", thread_id: id, body: "Friday." })).toBe(`Replied on ${id}.`);
+    expect(store.list()[0]).toMatchObject({ resolved: false, replies: [expect.objectContaining({ body: "Friday." })] });
+    expect(await call("list_comments", { path: "plan.md" })).toContain(`${id} [open] Heet on "No date": Why no date?\n  reply from Claude: Friday.`);
+  });
+});
+
+it("tells an agent whether a plan is approved as it now stands", async () => {
+  expect(await call("check_signoff", { path: "plan.md" })).toBe("No one has signed off plan.md.");
+  const handle = server.vault.getDoc("plan.md");
+  new SignoffStore(handle.doc).approve(handle.text, { id: "u_heet", name: "Heet" });
+  expect(await call("check_signoff", { path: "plan.md" })).toMatch(/^plan.md is signed off by 1 of 1.\nHeet approved this text/);
+  await call("append_document", { path: "plan.md", text: "- [ ] One more\n" });
+  expect(await call("check_signoff", { path: "plan.md" })).toContain("Heet approved an earlier version");
 });

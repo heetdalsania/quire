@@ -98,7 +98,7 @@ export function renderTasks(
 const VERBS: Record<string, string> = {
   edit: "edited", comment: "commented on", joined: "opened", left: "left", refused: "was refused in",
   revert: "reverted agent edits in", restore: "restored agent edits in", task: "updated a task in", external: "changed on disk:", version: "used version history in",
-  deleted: "was deleted:", recovered: "brought back", review: "reviewed",
+  deleted: "was deleted:", recovered: "brought back", review: "reviewed", signoff: "signed off",
 };
 
 export function relativeTime(at: number, now = Date.now()): string {
@@ -113,9 +113,11 @@ export function relativeTime(at: number, now = Date.now()): string {
 
 export function describeActivity(event: ActivityEvent): string {
   const who = event.actor || (event.via === "filesystem" ? "A file" : "Someone");
-  const verb = VERBS[event.kind] ?? event.kind;
+  const verb = event.kind === "signoff"
+    ? (event.detail === "approved" ? "approved" : "withdrew approval of")
+    : VERBS[event.kind] ?? event.kind;
   const size = event.kind === "edit" ? ` (+${event.inserted ?? 0} / -${event.deleted ?? 0})` : "";
-  const detail = event.detail && event.kind !== "external" ? ` - ${event.detail}` : "";
+  const detail = event.detail && event.kind !== "external" && event.kind !== "signoff" ? ` - ${event.detail}` : "";
   return `${who} ${verb} ${event.path}${size}${detail}`;
 }
 

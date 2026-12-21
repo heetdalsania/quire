@@ -1,6 +1,43 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as Y from "yjs";
+
+const RENAME_RETRY_MS = [10, 25, 50, 100, 200];
+let tempCounter = 0;
+
+/**
+ * Move a finished temporary file over its target.
+ *
+ * Windows refuses the rename for a moment while anything else, a virus scanner or another
+ * read of the same file, has the target open. Elsewhere a failure is real and is thrown.
+ */
+export async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const retryable = code === "EACCES" || code === "EBUSY" || code === "EPERM";
+      if (process.platform !== "win32" || !retryable || attempt >= RENAME_RETRY_MS.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS[attempt]));
+    }
+  }
+}
+
+/** Write a file whole or not at all, through a temporary name of its own. */
+async function writeWhole(target: string, data: Uint8Array): Promise<void> {
+  // Each write has its own temporary file, so two saves at once cannot take each other's.
+  const temp = `${target}.${process.pid}.${++tempCounter}.tmp`;
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(temp, data);
+  try {
+    await replaceFile(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
 
 /**
  * Persisting collaboration state.
@@ -74,12 +111,7 @@ export class DocStore {
     const encoded = Y.encodeStateAsUpdateV2(doc);
     if (encoded.byteLength > this.maxBytes) return false;
 
-    const target = join(this.dir, stateFileName(relPath));
-    const temp = `${target}.tmp`;
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(temp, encoded);
-    const { rename } = await import("node:fs/promises");
-    await rename(temp, target);
+    await writeWhole(join(this.dir, stateFileName(relPath)), encoded);
     return true;
   }
 
@@ -90,8 +122,7 @@ export class DocStore {
   async rename(from: string, to: string): Promise<void> {
     const state = await this.load(from);
     if (!state) return;
-    await mkdir(this.dir, { recursive: true });
-    await writeFile(join(this.dir, stateFileName(to)), state);
+    await writeWhole(join(this.dir, stateFileName(to)), state);
     await this.forget(from);
   }
 
@@ -110,6 +141,9 @@ export class DocStore {
   async prune(livePaths: Set<string>): Promise<number> {
     const gone = await this.orphans(livePaths);
     for (const path of gone) await this.forget(path);
+    // Temporary files left by a save that a crash interrupted.
+    const files = await readdir(this.dir).catch(() => [] as string[]);
+    for (const file of files) if (file.endsWith(".tmp")) await rm(join(this.dir, file), { force: true });
     return gone.length;
   }
 }

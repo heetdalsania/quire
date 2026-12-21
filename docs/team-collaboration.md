@@ -138,6 +138,26 @@ and nothing verifies it. Agents are named by `--name` and `--role`.
 avatar to follow them: your view tracks their cursor and goes with them to other documents.
 Clicking, typing or pressing Escape returns your own view.
 
+**What changed while you were away.** When you open a document that changed since you last had
+it open in this browser, a line says how much changed and who changed it. **See what changed**
+shows the changed paragraphs with added words underlined and removed words struck through.
+What you last saw is kept in this browser only; on another computer or after clearing site
+data, Quire starts again from that visit.
+
+**Sign-off.** **Approve** in the Sign-off panel records that the document is right as it stands.
+If anyone changes it afterwards, the approval shows as being for an earlier version, with **What
+changed** beside it. Pending suggestions are not part of what is approved. Reviewers with a
+comment link can approve, agents cannot, and an agent asked to build from a plan can call
+`check_signoff` first. Like names, approvals are self-reported, and anyone who can comment can
+also withdraw them, so treat them as a record between people who trust each other.
+
+**Handing comments to an agent.** Reply to a comment in its thread, or choose **Assign** to give
+it to a particular agent or to any agent. **Hand to an agent** gives every open comment to any
+agent and copies an instruction to paste into it. The agent finds them with `list_assignments`
+and answers each in the thread, or proposes new wording as a suggestion. The first agent to answer
+a comment given to any agent takes it over, so two agents do not do the same work. An agent can
+resolve a comment only if it was given that comment or wrote it.
+
 **Tasks.** Write work as Markdown checkboxes and assign it with `@name`:
 
 ```markdown

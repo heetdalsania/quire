@@ -9,7 +9,8 @@ import {
   rejectSuggestion,
   spans,
 } from "@quire/bridge/attribution";
-import { CommentStore, type CommentThread } from "@quire/bridge/comments";
+import { ANY_AGENT, CommentStore, type CommentThread } from "@quire/bridge/comments";
+import { SignoffStore, type SignoffStatus } from "@quire/bridge/signoffs";
 import { authorRegistry } from "./decorations.js";
 
 /**
@@ -20,6 +21,10 @@ import { authorRegistry } from "./decorations.js";
  * Re-implementing them here would mean two definitions of "accepted" that could drift.
  */
 export {
+  ANY_AGENT,
+  SignoffStore,
+  type SignoffStatus,
+  spans,
   CommentStore,
   type CommentThread,
   acceptSuggestion,

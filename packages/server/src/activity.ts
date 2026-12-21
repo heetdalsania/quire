@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 
 export type ActivityKind =
   | "edit" | "comment" | "joined" | "left" | "refused" | "revert" | "restore" | "task" | "external" | "version"
-  | "deleted" | "recovered" | "review";
+  | "deleted" | "recovered" | "review" | "signoff";
 export type ActivityVia = "browser" | "mcp" | "filesystem" | "host";
 
 export interface ActivityEvent {

@@ -214,9 +214,16 @@ export function updateTargets(update: Uint8Array, doc: Y.Doc): Set<string> {
   const targets = new Set<string>();
   try {
     const decoded = Y.decodeUpdate(update);
+    // A new map inside a new array item names its parent by an id that only exists in this
+    // same update, so look there as well as in the document.
+    const incoming = decoded.structs as unknown as StructLike[];
+    const find = (client: number, clock: number): StructLike | null =>
+      structAt(doc, client, clock) ??
+      incoming.find((s) => s.id.client === client && s.id.clock <= clock && clock < s.id.clock + Math.max(1, s.length)) ??
+      null;
 
     for (const struct of decoded.structs) {
-      const name = resolveTarget(struct, doc, 0);
+      const name = resolveTarget(struct, doc, 0, find);
       if (name) targets.add(name);
     }
 
@@ -237,7 +244,7 @@ export function updateTargets(update: Uint8Array, doc: Y.Doc): Set<string> {
             targets.add(UNKNOWN_TARGET);
             break;
           }
-          targets.add(resolveTarget(found, doc, 0) ?? UNKNOWN_TARGET);
+          targets.add(resolveTarget(found, doc, 0, find) ?? UNKNOWN_TARGET);
           clock = found.id.clock + Math.max(1, found.length);
         }
       }
@@ -277,20 +284,35 @@ function structAt(doc: Y.Doc, client: number, clock: number): StructLike | null 
 }
 
 /** The root type a struct belongs to, following origins when the parent is not encoded. */
-function resolveTarget(struct: unknown, doc: Y.Doc, depth: number): string | null {
+function resolveTarget(
+  struct: unknown,
+  doc: Y.Doc,
+  depth: number,
+  find: (client: number, clock: number) => StructLike | null = (client, clock) => structAt(doc, client, clock),
+): string | null {
   if (depth > 24) return UNKNOWN_TARGET;
   const item = struct as StructLike;
 
   if (typeof item.parent === "string") return item.parent;
+  if (isId(item.parent)) {
+    // Decoded from an update: the parent is the item holding the nested type, by id.
+    const holder = find(item.parent.client, item.parent.clock);
+    return holder ? resolveTarget(holder, doc, depth + 1, find) : UNKNOWN_TARGET;
+  }
   if (item.parent) return rootNameOf(item.parent, doc) ?? UNKNOWN_TARGET;
 
   // No encoded parent: this item was inserted beside another, so ask that one.
   for (const origin of [item.origin, item.rightOrigin]) {
     if (!origin) continue;
-    const neighbour = structAt(doc, origin.client, origin.clock);
-    if (neighbour) return resolveTarget(neighbour, doc, depth + 1);
+    const neighbour = find(origin.client, origin.clock);
+    if (neighbour) return resolveTarget(neighbour, doc, depth + 1, find);
   }
   return null;
+}
+
+function isId(value: unknown): value is { client: number; clock: number } {
+  const v = value as { client?: unknown; clock?: unknown; _item?: unknown } | null;
+  return !!v && typeof v.client === "number" && typeof v.clock === "number" && !("_item" in v);
 }
 
 /** Walk up to the root type and report the name it is registered under. */
@@ -308,7 +330,8 @@ function rootNameOf(type: unknown, doc: Y.Doc): string | null {
 }
 
 /** Root types a comment-only participant may write to. */
-export const COMMENT_ROLE_ROOTS = new Set(["comments", "authors"]);
+/** What a comment link may change: comments, and approving a version, but never the text. */
+export const COMMENT_ROLE_ROOTS = new Set(["comments", "authors", "signoffs"]);
 
 export function isCommentOnlyUpdate(update: Uint8Array, doc: Y.Doc): boolean {
   const targets = updateTargets(update, doc);
