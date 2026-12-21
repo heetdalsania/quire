@@ -107,7 +107,9 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Revert by author** | Remove one agent's contributions without touching the paragraph you wrote beside them |
 | **Comments** | Anchored to text ranges, survive concurrent edits, and are flagged rather than dropped when their anchor is deleted. Reply in the thread, or hand open comments to an agent in one click: it answers in the thread or proposes new wording |
 | **What changed since you were last here** | Come back to a document and see the edits made while you were away, as a redline of the changed paragraphs rather than a line diff, with who made them |
-| **Sign-off** | Approve a version. Everyone sees when the text has changed since, and exactly what changed. Reviewers with a comment link can approve; agents cannot, and can check whether a plan is approved before acting on it |
+| **Sign-off** | Approve a version. Everyone sees when the text has changed since, and exactly what changed. Reviewers with a comment link can approve; agents cannot. While a document is approved, an agent's edits arrive as suggestions |
+| **Agent instruction files** | Open `AGENTS.md` or `CLAUDE.md` and see when `CLAUDE.md` never imports `AGENTS.md`, which rules are in only one file, and imports of missing files; one click adds the import |
+| **Outline** | Long documents list their headings in the sidebar; choose one to jump to it |
 | **Wiki-links** | `[[links]]`, backlinks panel, unresolved links flagged |
 | **Search** | ripgrep-backed, with an in-process fallback |
 | **Mermaid** | Rendered in the live preview |
@@ -131,7 +133,7 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Resilient sessions** | A refused edit, a dropped connection or a host restart no longer strands anyone. Refused writers resync, agents reconnect, and words typed during a restart are merged back. The status explains whether the host is unreachable, a link expired, or an address is no longer trusted |
 | **Review in one place** | See everything waiting for a decision across the vault, with the agent's stated reasons, and accept or reject it together. Only suggestions you were shown are decided; anything that arrives or changes meanwhile keeps waiting |
 | **Reversible agent edits** | Confirm a revert of applied agent insertions, record a self-reported actor, and restore the removed text later. Pending suggestions stay in the separate review flow |
-| **Export** | Markdown, self-contained HTML, plain text, copy-with-formatting for pasting into Docs, and print or save as PDF |
+| **Export** | Markdown, self-contained HTML, plain text, copy-with-formatting for pasting into Docs, print or save as PDF, and the whole vault as one HTML page that opens offline |
 | **Typography** | Prose and editor typefaces, size, leading, measure, theme, and a focus mode. Display only — never a byte of the file |
 | **GitHub search** | Search GitHub from Discover for anything the curated index misses, then pick which Markdown file to bring across |
 | **Adjustable panels** | Drag any divider, double-click to reset. Each panel closes from its own corner and leaves a stub to reopen it — sidebar (Cmd+\), source (Cmd+Shift+E), comments (Cmd+Shift+\). Sizes persist |
@@ -208,8 +210,8 @@ plan; that is separate from Quire, which remains free and local.
 Tools include `list_documents`, `read_document`, `edit_document` (with `suggest`), `append_document`,
 `list_suggestions`, `list_comments`, `add_comment`, `search_vault`, and for teams `list_tasks`,
 `set_task`, `list_activity` and `who_is_here`. Feedback goes through `list_assignments`,
-`reply_to_comment` and `answer_assignment`, and `check_signoff` says whether a document is still
-what a person approved. An agent asked to "pick up anything assigned to
+`reply_to_comment` and `answer_assignment`, `check_signoff` says whether a document is still
+what a person approved, and `check_instructions` checks `AGENTS.md` and `CLAUDE.md`. An agent asked to "pick up anything assigned to
 @Claude" can find those checkboxes, do the work, and tick them as itself.
 
 For a remote teammate's agent, create an edit share link and pass its capability privately as

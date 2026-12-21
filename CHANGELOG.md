@@ -67,6 +67,18 @@
 - `list_assignments` lists only comments for the calling agent or for any agent. It used to list
   every assigned comment to every agent, so two agents could do the same work, and **Assign**
   always chose whichever agent happened to be listed first.
+- While a document is approved as it stands, an agent's edits and appends to it arrive as
+  suggestions, so approved text changes only when a person accepts the change.
+
+### Agent instruction files, long documents, sharing
+
+- Opening `AGENTS.md` or `CLAUDE.md` says when `CLAUDE.md` does not import `AGENTS.md`, so
+  Claude Code may never see its rules; which rules are in only one of the two; rules repeated
+  in a file that already imports the other; and `@` imports of files that are not there. One
+  click adds the import. Agents can run the same check with `check_instructions`.
+- An outline of a long document's headings in the sidebar, marking where you are.
+- **Export > Whole vault**: every document the link can read as one HTML page that opens
+  offline, with contents and links between documents kept as links within the page.
 
 ### Security
 

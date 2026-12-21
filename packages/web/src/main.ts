@@ -23,6 +23,7 @@ import {
   copyRichText,
   copyToClipboard,
   downloadHtml,
+  downloadVault,
   downloadMarkdown,
   downloadText,
   printDocument,
@@ -40,6 +41,7 @@ import { type PendingSuggestion, type ReviewResult, openReview } from "./review.
 import { type DeletedDocument, openDeleted } from "./deleted.js";
 import { describeCounts, openChanges, summarize } from "./changes.js";
 import { lastSeen, markSeen } from "./since.js";
+import { type Heading, headings, sectionAt } from "./outline.js";
 import { button as sheetButton } from "./dialog.js";
 import { loadIdentity, saveIdentity, validName } from "./identity.js";
 import {
@@ -748,6 +750,92 @@ function renderFiles(files: string[], hits?: Map<string, string>): void {
   }
   paintFilePresence();
 }
+
+// ---------------------------------------------------------------- outline
+
+let outline: Heading[] = [];
+let outlineTimer: number | undefined;
+
+/** Long documents get a list of their headings; short ones do not need one. */
+function renderOutline(): void {
+  outline = ytext ? headings(ytext.toString()) : [];
+  const panel = $("#outline-panel");
+  panel.hidden = outline.length < 3 || mode === "discover";
+  const nav = $("#outline");
+  nav.replaceChildren(...outline.map((heading, index) => {
+    const item = document.createElement("button");
+    item.className = "outline-item";
+    item.style.paddingLeft = `${(heading.level - Math.min(...outline.map((h) => h.level))) * 12 + 4}px`;
+    item.textContent = heading.text;
+    item.onclick = () => goToHeading(index);
+    return item;
+  }));
+  markOutline();
+}
+
+function markOutline(): void {
+  if (!view) return;
+  const here = sectionAt(outline, view.state.selection.main.head);
+  $("#outline").querySelectorAll<HTMLElement>(".outline-item").forEach((item, i) => {
+    if (i === here) item.setAttribute("aria-current", "location");
+    else item.removeAttribute("aria-current");
+  });
+}
+
+function goToHeading(index: number): void {
+  const heading = outline[index];
+  if (!heading || !view) return;
+  const at = Math.min(heading.from, view.state.doc.length);
+  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 24 }) });
+  // The preview renders the same headings in the same order.
+  previewEl.querySelectorAll("h1, h2, h3, h4, h5, h6")[index]?.scrollIntoView({ block: "start" });
+  markOutline();
+}
+
+// ---------------------------------------------------------------- agent instruction files
+
+interface InstructionFinding { path: string; problem: string; message: string; line?: number; examples?: string[] }
+let instructionsTimer: number | undefined;
+
+/** On AGENTS.md or CLAUDE.md, say when the files disagree or one never reaches the agent. */
+async function checkInstructionFiles(): Promise<void> {
+  const banner = $("#instructions-banner");
+  const path = current;
+  if (!path || !/(^|\/)(AGENTS|CLAUDE|CLAUDE\.local|GEMINI)\.md$/.test(path)) { banner.hidden = true; return; }
+  const { findings } = await api<{ findings: InstructionFinding[] }>("/api/instructions").catch(() => ({ findings: [] as InstructionFinding[] }));
+  if (current !== path) return;
+  const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+  const here = findings.filter((f) => f.path === path || (f.path === `${folder}CLAUDE.md` && path === `${folder}AGENTS.md`));
+  banner.hidden = here.length === 0;
+  $("#instructions-text").replaceChildren(...here.map((finding) => {
+    const p = document.createElement("p");
+    p.textContent = finding.message;
+    if (finding.examples?.length) {
+      const list = document.createElement("ul");
+      for (const example of finding.examples) list.append(Object.assign(document.createElement("li"), { textContent: example }));
+      p.append(list);
+    }
+    return p;
+  }));
+  const fix = here.find((f) => f.problem === "not-imported");
+  const button = $("#instructions-fix") as HTMLButtonElement;
+  button.hidden = !fix || !mayEdit();
+  button.dataset.path = fix?.path ?? "";
+}
+
+$("#instructions-fix").onclick = () => void (async () => {
+  const target = ($("#instructions-fix") as HTMLButtonElement).dataset.path;
+  if (!target) return;
+  if (current !== target) await open(target);
+  // Edit only once the document has arrived, or the insert lands in an empty copy.
+  await provider?.synced;
+  if (!view || !ytext || current !== target) return;
+  if (/^\s*@AGENTS\.md\s*$/m.test(ytext.toString())) return;
+  // Through the editor, so it is this person's edit like any other: attributed and undoable.
+  view.dispatch({ changes: { from: 0, insert: "@AGENTS.md\n\n" } });
+  toast(`${target} now imports AGENTS.md. Move any rules that are only here into AGENTS.md, so there is one list.`);
+  window.setTimeout(() => void checkInstructionFiles(), 600);
+})();
 
 function renderBacklinks(): void {
   const incoming = current ? (links.backlinks[current] ?? []) : [];
@@ -1739,19 +1827,37 @@ function attachRunButtons(): void {
   }
 }
 
+const resolveWikiLink = (target: string): string | null => {
+  const wanted = target.toLowerCase().replace(/\.md$/, "");
+  return (
+    allFiles.find((f) => f.toLowerCase() === `${wanted}.md` || f.toLowerCase() === wanted) ??
+    allFiles.find((f) => (f.split("/").pop() ?? "").toLowerCase().replace(/\.md$/, "") === wanted) ??
+    null
+  );
+};
+
+async function exportVault(): Promise<void> {
+  try {
+    const { name, documents } = await ask<{ name: string; documents: Array<{ path: string; text: string }> }>("/api/export");
+    const rendered = [];
+    for (const doc of documents) {
+      const scratch = document.createElement("div");
+      await renderPreview(scratch, doc.text, { resolveLink: resolveWikiLink, onNavigate: () => {} });
+      rendered.push({ path: doc.path, html: scratch.innerHTML });
+    }
+    downloadVault(name, rendered);
+    toast(`Exported ${documents.length} document${documents.length === 1 ? "" : "s"} as one HTML file.`);
+  } catch (error) {
+    toast((error as Error).message, true);
+  }
+}
+
 async function paintPreview(): Promise<void> {
   if (!view || !ytext) return;
   // Render the committed projection, so the preview always matches the file on disk
   // rather than splicing un-accepted suggestions into the prose.
   await renderPreview(previewEl, committedTextOf(ytext), {
-    resolveLink: (target) => {
-      const wanted = target.toLowerCase().replace(/\.md$/, "");
-      return (
-        allFiles.find((f) => f.toLowerCase() === `${wanted}.md` || f.toLowerCase() === wanted) ??
-        allFiles.find((f) => (f.split("/").pop() ?? "").toLowerCase().replace(/\.md$/, "") === wanted) ??
-        null
-      );
-    },
+    resolveLink: resolveWikiLink,
     onNavigate: (path) => void open(path),
   });
   attachRunButtons();
@@ -1852,7 +1958,14 @@ async function open(path: string): Promise<void> {
           if (following && u.transactions.some((tr) => tr.isUserEvent("select") || tr.isUserEvent("input") || tr.isUserEvent("delete"))) {
             stopFollowing();
           }
-          if (u.docChanged) void paintPreview();
+          if (u.docChanged) {
+            void paintPreview();
+            window.clearTimeout(outlineTimer);
+            outlineTimer = window.setTimeout(renderOutline, 250);
+            window.clearTimeout(instructionsTimer);
+            instructionsTimer = window.setTimeout(() => void checkInstructionFiles(), 1200);
+          }
+          if (u.selectionSet) markOutline();
           if (u.selectionSet || u.docChanged) {
             const sel = u.state.selection.main;
             commentBtn.disabled = sel.empty;
@@ -1865,7 +1978,13 @@ async function open(path: string): Promise<void> {
   // Exposed for automated walkthroughs and end-to-end tests; harmless in normal use.
   (window as unknown as { __quireView?: EditorView }).__quireView = view;
 
-  void nextProvider.synced.then(() => { if (provider === nextProvider) showSince(path); });
+  void nextProvider.synced.then(() => {
+    if (provider !== nextProvider) return;
+    showSince(path);
+    renderOutline();
+    void checkInstructionFiles();
+  });
+  renderOutline();
   pathEl.textContent = path;
   noticeDeletion();
   await paintPreview();
@@ -1960,6 +2079,7 @@ exportBtn.onclick = () => {
       heading("Download"),
       menuItem("Markdown", ".md", () => downloadMarkdown(path, text())),
       menuItem("HTML", "self-contained", () => downloadHtml(path, previewEl.innerHTML)),
+      menuItem("Whole vault", "one HTML file, opens offline", () => void exportVault()),
       menuItem("Plain text", ".txt", () => downloadText(path, text())),
       document.createElement("hr"),
       heading("Copy"),

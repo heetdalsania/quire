@@ -87,7 +87,14 @@ An approval records the text that was approved in the document's collaboration s
 text stays in `.quire/state/` after the document changes. Approvals are self-reported, and anyone
 with comment or edit access can add or withdraw one. Connections that declare themselves agents
 cannot sign off; as with the leash, that holds for agents that declare themselves, not for a
-holder of the link who does not.
+holder of the link who does not. The same goes for agent edits to an approved document
+becoming suggestions.
+
+## Exporting a vault
+
+**Export > Whole vault** fetches every document the link may read, as it is on disk, and builds
+the page in the browser. A link scoped to some documents exports only those. The page is built
+from the same sanitised preview as the editor and has no scripts.
 
 ## Invitations
 

@@ -109,7 +109,11 @@ test("an approval shows when the text has moved on, and what moved", async ({ pa
 
   const agent = await agentCalls();
   expect(await agent.call("check_signoff", { path: "plan.md" })).toContain("signed off by 1 of 1");
-  await agent.call("edit_document", { path: "plan.md", old_text: "small", new_text: "growing" });
+  // An agent cannot change approved text; its edit waits for a person.
+  expect(await agent.call("edit_document", { path: "plan.md", old_text: "small", new_text: "growing" })).toContain("signed off by Arun, so this went in as suggestion");
+  expect(await agent.call("check_signoff", { path: "plan.md" })).toContain("signed off by 1 of 1");
+  await expect(page.locator(".signoff.current")).toHaveText(/Arun approved this version/);
+  await page.locator(".card").filter({ hasText: "growing" }).getByRole("button", { name: "Accept" }).click();
   expect(await agent.call("check_signoff", { path: "plan.md" })).toContain("approved an earlier version");
   await agent.close();
 

@@ -1,7 +1,7 @@
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { type IncomingMessage, type Server, createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { basename, extname, join, normalize } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import {
   GitSnapshotter,
@@ -44,6 +44,7 @@ import { searchDocuments, searchVault } from "./search.js";
 import { Room } from "./room.js";
 import { listReverts, restoreAgentEdits, revertAgentEdits } from "./reverts.js";
 import { ActivityLog } from "./activity.js";
+import { checkInstructions, isInstructionFile } from "./instructions.js";
 import { byDueDate, changeTask, isDay, locateTask, ownedBy, parseTasks, stateWhenFinished, writeTask, type TaskState } from "./tasks.js";
 import { findSecrets } from "./secrets.js";
 import { decide, listPending, type Decision } from "./review.js";
@@ -569,6 +570,19 @@ export class QuireServer {
           path: doc, paths: share?.path ? [share.path] : null, limit: Number(url.searchParams.get("limit") ?? 100) || 100,
         }),
       });
+    }
+
+    if (url.pathname === "/api/export" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      // Exactly what the link may already read, as it is on disk.
+      return json({ name: basename(this.vault.root), documents: visibleFiles().map((path) => ({ path, text: this.vault.getDoc(path).getContent() })) });
+    }
+
+    if (url.pathname === "/api/instructions" && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      // Only instruction files are read; the rest only need to exist for imports to resolve.
+      const documents = visibleFiles().map((path) => ({ path, text: isInstructionFile(path) ? this.vault.getDoc(path).getContent() : "" }));
+      return json({ findings: checkInstructions(documents) });
     }
 
     if (url.pathname === "/api/tasks" && req.method === "GET") {
