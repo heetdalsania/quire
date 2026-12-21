@@ -18,7 +18,7 @@
     "build": "tsc --build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@quire/bridge": "*",
     "lib0": "^0.2.120",
     "ws": "^8.23.1",
