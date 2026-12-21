@@ -55,6 +55,10 @@
       <button id="deleted-btn" hidden>Deleted documents</button>
       <nav id="categories" aria-label="Categories" hidden></nav>
 
+      <section id="outline-panel" hidden>
+        <h2>Outline</h2>
+        <nav id="outline" aria-label="Headings in this document"></nav>
+      </section>
       <section id="backlinks-panel" hidden>
         <h2>Linked from</h2>
         <div id="backlinks"></div>
@@ -140,6 +144,10 @@
       <div id="since-banner" role="status" hidden>
         <span id="since-text"></span>
         <span class="since-actions"><button id="since-show">See what changed</button><button id="since-seen">Mark as seen</button></span>
+      </div>
+      <div id="instructions-banner" role="status" hidden>
+        <div id="instructions-text"></div>
+        <button id="instructions-fix" hidden>Add @AGENTS.md to CLAUDE.md</button>
       </div>
       <div id="follow-bar" hidden>
         <span id="follow-text"></span>

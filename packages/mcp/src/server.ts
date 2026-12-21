@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createHash, randomBytes } from "node:crypto";
-import { type ActivityEvent, type VaultTask, changeTask, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
+import { type ActivityEvent, type VaultTask, changeTask, checkInstructions, isInstructionFile, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
@@ -215,7 +215,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         "editors. The edit is attributed to this agent and is separately undoable. With " +
         "suggest=true the change is proposed rather than applied: it becomes visible in " +
         "the editor for a human to accept or reject, and does NOT reach the file on disk " +
-        "until accepted.",
+        "until accepted. A document a person has signed off only takes suggestions.",
       inputSchema: {
         path: z.string(),
         old_text: z.string().describe("Exact text to replace. Must occur exactly once."),
@@ -244,7 +244,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       if (policy.mode === "read-only") return fail("This document is read-only for agents.");
 
       const yielded = yieldToHuman(session, first, first + old_text.length);
-      const forced = policy.mode === "propose" || yielded.defer;
+      const approvedBy = approvers(session);
+      const forced = policy.mode === "propose" || yielded.defer || approvedBy !== null;
       const suggestionId = suggest || forced ? newSuggestionId() : undefined;
 
       const runId = session.beginRun("edit_document", reason ?? null, model);
@@ -275,6 +276,9 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           `${yielded.who} is working right there, so this went in as suggestion ${suggestionId} rather than editing over them.`,
         );
       }
+      if (approvedBy && !suggest) {
+        return ok(`${path} is signed off by ${approvedBy}, so this went in as suggestion ${suggestionId} for a person to accept rather than changing the approved text.`);
+      }
       return ok(
         suggestionId
           ? `Proposed change to ${path} as suggestion ${suggestionId}. It is visible in the editor and awaiting review; the file on disk is unchanged.`
@@ -287,7 +291,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     "append_document",
     {
       title: "Append to document",
-      description: "Append text to the end of a document, attributed to this agent.",
+      description: "Append text to the end of a document, attributed to this agent. On a signed-off document this becomes a suggestion.",
       inputSchema: {
         path: z.string(),
         text: z.string(),
@@ -297,13 +301,18 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     guard(async ({ path, text, suggest }: { path: string; text: string; suggest?: boolean | undefined }) => {
       const session = await join(path);
       const at = session.text.length;
+      const approvedBy = approvers(session);
+      const suggestion = suggest || approvedBy ? newSuggestionId() : undefined;
       session.announce({ anchor: at, head: at });
       insertAttributed(session.text, at, text, author, {
-        ...(suggest ? { suggestion: newSuggestionId() } : {}),
+        ...(suggestion ? { suggestion } : {}),
       });
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
+      if (approvedBy && !suggest) {
+        return ok(`${path} is signed off by ${approvedBy}, so this went in as suggestion ${suggestion} for a person to accept rather than changing the approved text.`);
+      }
       return ok(`Appended ${text.length} characters to ${path}.`);
     }),
   );
@@ -354,6 +363,17 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
+  /**
+   * Who has approved the document as it stands, or null.
+   *
+   * An approved document changes only when a person accepts the change, so an agent's edit to
+   * one becomes a suggestion. Otherwise an approval would last until the first agent edit.
+   */
+  const approvers = (session: AgentSession): string | null => {
+    const names = new SignoffStore(session.doc).list(session.text).filter((s) => s.current).map((s) => s.name);
+    return names.length ? names.join(", ") : null;
+  };
+
   /** One thread as an agent needs it: what, where, who asked, what was said since. */
   const describeThread = (t: CommentThread): string => {
     const state = [t.resolved ? "resolved" : "open", t.orphaned ? "its text was deleted" : null,
@@ -397,6 +417,30 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const refused = await refusals(session);
       if (refused) return fail(refused);
       return ok(resolve ? `Replied on ${thread_id} and resolved it.` : `Replied on ${thread_id}.`);
+    }),
+  );
+
+  server.registerTool(
+    "check_instructions",
+    {
+      title: "Check agent instruction files",
+      description:
+        "Check AGENTS.md, CLAUDE.md and similar files in the vault: a CLAUDE.md that does not import " +
+        "AGENTS.md, rules that differ between them, rules repeated in both, and @imports of missing " +
+        "files. Run it after changing one of those files.",
+      inputSchema: {},
+    },
+    guard(async () => {
+      const files = await listFiles();
+      const documents = [];
+      for (const path of files) {
+        documents.push({ path, text: isInstructionFile(path) ? committedText((await join(path)).text) : "" });
+      }
+      const findings = checkInstructions(documents);
+      if (findings.length === 0) {
+        return ok(documents.some((d) => isInstructionFile(d.path)) ? "The agent instruction files agree, and every import resolves." : "There are no agent instruction files in this vault.");
+      }
+      return ok(findings.map((f) => `${f.path}${f.line ? `:${f.line}` : ""} [${f.problem}] ${f.message}${f.examples?.length ? `\n  e.g. ${f.examples.join(" | ")}` : ""}`).join("\n"));
     }),
   );
 

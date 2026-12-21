@@ -80,6 +80,24 @@ it("tells an agent whether a plan is approved as it now stands", async () => {
   const handle = server.vault.getDoc("plan.md");
   new SignoffStore(handle.doc).approve(handle.text, { id: "u_heet", name: "Heet" });
   expect(await call("check_signoff", { path: "plan.md" })).toMatch(/^plan.md is signed off by 1 of 1.\nHeet approved this text/);
-  await call("append_document", { path: "plan.md", text: "- [ ] One more\n" });
+  // An approved document takes an agent's changes only as suggestions, so it stays approved.
+  expect(await call("append_document", { path: "plan.md", text: "- [ ] One more\n" })).toMatch(/^plan.md is signed off by Heet, so this went in as suggestion s_/);
+  expect(await call("edit_document", { path: "plan.md", old_text: "No date", new_text: "Undated" })).toContain("went in as suggestion");
+  expect(await call("edit_document", { path: "plan.md", old_text: "Later", new_text: "Soon", suggest: true })).toContain("Proposed change");
+  expect(await call("check_signoff", { path: "plan.md" })).toContain("Heet approved this text");
+  expect(await file()).not.toContain("One more");
+  // Once a person changes it, the approval is for an earlier version and agents edit as usual.
+  handle.text.insert(0, "x");
   expect(await call("check_signoff", { path: "plan.md" })).toContain("Heet approved an earlier version");
+  expect(await call("append_document", { path: "plan.md", text: "- [ ] Now direct\n" })).toContain("Appended");
+});
+
+it("checks the vault's agent instruction files", async () => {
+  expect(await call("check_instructions", {})).toBe("There are no agent instruction files in this vault.");
+  await writeFile(join(dir, "AGENTS.md"), "- Run the tests before every commit\n");
+  await writeFile(join(dir, "CLAUDE.md"), "- Prefer small pull requests always\n");
+  await expect.poll(() => server.vault.list()).toContain("CLAUDE.md");
+  const report = await call("check_instructions", {});
+  expect(report).toContain("CLAUDE.md [not-imported]");
+  expect(report).toContain("CLAUDE.md [differs]");
 });

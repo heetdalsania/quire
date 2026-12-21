@@ -1216,3 +1216,18 @@ button.avatar[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); transf
 .redline del { background: color-mix(in srgb, var(--remove) 18%, transparent); color: var(--subtle); }
 @media (max-width: 640px) { #since-banner { flex-direction: column; align-items: stretch; } }
 .redline del { margin-right: 3px; }
+
+/* ── outline, agent instruction files ─────────────────────────────── */
+
+#outline-panel { border-top: 1px solid var(--rule); padding: 13px 12px 12px 16px; max-height: 38%; overflow-y: auto; }
+#outline-panel[hidden] { display: none; }
+.outline-item { display: block; width: 100%; padding-top: 3px; padding-bottom: 3px; padding-right: 4px; border: 0; border-radius: 4px; background: none; color: var(--subtle); font: inherit; font-size: 12.5px; line-height: 1.35; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-item:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+.outline-item[aria-current="location"] { color: var(--text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+#instructions-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 8px 14px; padding: 8px 12px; border: 1px solid var(--rule); border-left: 3px solid var(--agent); border-radius: var(--r-md); font-size: 12.5px; line-height: 1.45; background: color-mix(in srgb, var(--surface) 80%, var(--base)); }
+#instructions-banner[hidden] { display: none; }
+#instructions-banner p { margin: 0 0 4px; }
+#instructions-banner ul { margin: 4px 0 0; padding-left: 18px; color: var(--subtle); }
+#instructions-banner button { flex: none; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 4px 9px; font: inherit; cursor: pointer; }
+#instructions-fix[hidden] { display: none; }
+@media (max-width: 640px) { #instructions-banner { flex-direction: column; } }

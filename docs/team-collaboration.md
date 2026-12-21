@@ -148,8 +148,22 @@ data, Quire starts again from that visit.
 If anyone changes it afterwards, the approval shows as being for an earlier version, with **What
 changed** beside it. Pending suggestions are not part of what is approved. Reviewers with a
 comment link can approve, agents cannot, and an agent asked to build from a plan can call
-`check_signoff` first. Like names, approvals are self-reported, and anyone who can comment can
+`check_signoff` first. While a document is approved as it stands, an agent's edits to it arrive
+as suggestions, so approved text changes only when a person accepts the change. Like names, approvals are self-reported, and anyone who can comment can
 also withdraw them, so treat them as a record between people who trust each other.
+
+**Agent instruction files.** Teams often keep both `AGENTS.md` and `CLAUDE.md`. Claude Code reads
+`CLAUDE.md`, and sees the rules in `AGENTS.md` only when `CLAUDE.md` imports it with a line
+`@AGENTS.md`. Open either file and Quire says when that import is missing, which rules are only in
+one of them, which rules `CLAUDE.md` repeats from a file it already imports, and which imports
+point at files that are not there. **Add @AGENTS.md to CLAUDE.md** makes the import as your own,
+undoable edit. Agents can run the same check with `check_instructions`.
+
+**Long documents and sharing everything.** A document with three or more headings shows an
+**Outline** in the sidebar; choose a heading to go to it. **Export > Whole vault** downloads every
+document the link can read as one HTML page that opens offline in any browser, with a list of
+contents and links between documents kept as links within the page, for people who will not run
+anything.
 
 **Handing comments to an agent.** Reply to a comment in its thread, or choose **Assign** to give
 it to a particular agent or to any agent. **Hand to an agent** gives every open comment to any

@@ -34,15 +34,7 @@ export function downloadText(path: string, text: string): void {
   download(new Blob([plain], { type: "text/plain;charset=utf-8" }), `${baseName(path)}.txt`);
 }
 
-/** A self-contained HTML file: styles inlined, nothing fetched, opens anywhere. */
-export function downloadHtml(path: string, renderedHtml: string): void {
-  const title = baseName(path);
-  const doc = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-  :root { color-scheme: light dark; --ink:#464261; --paper:#fffaf3; --muted:#797593; --rule:#e5ddd4; --link:#286983; }
+const PAGE_STYLE = `  :root { color-scheme: light dark; --ink:#464261; --paper:#fffaf3; --muted:#797593; --rule:#e5ddd4; --link:#286983; }
   @media (prefers-color-scheme: dark) { :root { --ink:#e0def4; --paper:#232136; --muted:#908caa; --rule:#393552; --link:#9ccfd8; } }
   body { margin:0; padding:48px 24px 96px; background:var(--paper); color:var(--ink);
     font:17px/1.72 "Iowan Old Style","Palatino Linotype",Palatino,Charter,Georgia,serif; }
@@ -63,11 +55,72 @@ export function downloadHtml(path: string, renderedHtml: string): void {
   footer { max-width:64ch; margin:64px auto 0; padding-top:16px; border-top:1px solid var(--rule);
     font-family:ui-sans-serif,system-ui,sans-serif; font-size:12px; color:var(--muted); }
   @media print { body { padding:0; background:#fff; color:#000; } footer { display:none; } }
-</style></head>
+`;
+
+/** A self-contained HTML file: styles inlined, nothing fetched, opens anywhere. */
+export function downloadHtml(path: string, renderedHtml: string): void {
+  const title = baseName(path);
+  const doc = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+${PAGE_STYLE}</style></head>
 <body><main>${renderedHtml}</main>
 <footer>${escapeHtml(path)} — exported from Quire on ${new Date().toLocaleDateString()}</footer>
 </body></html>`;
   download(new Blob([doc], { type: "text/html;charset=utf-8" }), `${title}.html`);
+}
+
+/**
+ * The whole vault as one file, for people who cannot or will not run anything: open it in
+ * any browser, offline. Links between documents become links within the page.
+ */
+export function downloadVault(name: string, documents: Array<{ path: string; html: string }>): void {
+  const anchor = new Map(documents.map((d, i) => [d.path, `doc-${i + 1}`]));
+  const body = documents.map((d) => {
+    const section = document.createElement("section");
+    section.id = anchor.get(d.path)!;
+    section.innerHTML = d.html;
+    for (const link of section.querySelectorAll<HTMLAnchorElement>("a.wikilink[data-path]")) {
+      const target = anchor.get(link.dataset.path ?? "");
+      if (target) link.setAttribute("href", `#${target}`);
+    }
+    // Ordinary Markdown links to another document in the vault, relative to this one.
+    for (const link of section.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      const href = link.getAttribute("href") ?? "";
+      if (/^[a-z]+:|^#|^\//i.test(href)) continue;
+      const folder = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/") + 1) : "";
+      const resolved = new URL(href.split("#")[0]!, `https://v/${folder}`).pathname.slice(1);
+      const target = anchor.get(decodeURIComponent(resolved));
+      if (target) link.setAttribute("href", `#${target}`);
+    }
+    const label = document.createElement("p");
+    label.className = "path";
+    label.textContent = d.path;
+    section.prepend(label);
+    return section.outerHTML;
+  }).join("\n<hr>\n");
+  const contents = documents.map((d) => `<li><a href="#${anchor.get(d.path)}">${escapeHtml(d.path)}</a></li>`).join("");
+  const page = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(name)}</title>
+<style>
+${PAGE_STYLE}
+  nav.contents { max-width:64ch; margin:0 auto 2em; font-family:ui-sans-serif,system-ui,sans-serif; font-size:14px; }
+  nav.contents ol { padding-left:1.4em; columns: 2 220px; }
+  p.path { font-family:ui-monospace,Menlo,monospace; font-size:12px; color:var(--muted); margin:0 0 -1em; }
+  section { scroll-margin-top: 16px; }
+</style></head>
+<body><main>
+<h1>${escapeHtml(name)}</h1>
+<nav class="contents" aria-label="Documents"><ol>${contents}</ol></nav>
+${body}
+</main>
+<footer>${documents.length} documents, exported from Quire on ${new Date().toLocaleDateString()}</footer>
+</body></html>`;
+  download(new Blob([page], { type: "text/html;charset=utf-8" }), `${name.replace(/[^\p{L}\p{N}._-]+/gu, "-")}.html`);
 }
 
 export async function copyToClipboard(text: string): Promise<void> {
