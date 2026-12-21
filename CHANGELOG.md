@@ -48,6 +48,11 @@
 
 ### Feedback and approval
 
+- Saving a document's comments and authorship could fail when two saves overlapped, or a
+  save met a rename: both used one temporary file, and the slower save found it gone. On
+  Windows a save could also fail outright while anything else had the file open. Each save
+  now has its own temporary file, and Windows retries for a moment.
+
 - Let people and agents with a comment link actually comment. Since comment-only links were
   added, the host took a new comment, a reply or resolving a thread for an edit to the
   document, refused it, and the reviewer's page started over. The check could not place a

@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import { basename, dirname, join, relative, sep } from "node:path";
 import { type FSWatcher, watch } from "chokidar";
 import { DISK_ORIGIN, DocHandle } from "./doc-handle.js";
-import { DocStore, restoreInto } from "./store.js";
+import { DocStore, restoreInto, replaceFile } from "./store.js";
 
 export interface VaultOptions {
   root: string;
@@ -58,21 +58,7 @@ const DEFAULTS = {
 
 const TMP_PREFIX = ".quire-tmp-";
 let tmpCounter = 0;
-const RENAME_RETRY_MS = [10, 25, 50, 100, 200];
 
-async function replaceFile(from: string, to: string): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      const retryable = code === "EACCES" || code === "EBUSY" || code === "EPERM";
-      if (process.platform !== "win32" || !retryable || attempt >= RENAME_RETRY_MS.length) throw error;
-      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS[attempt]));
-    }
-  }
-}
 
 /**
  * Keeps a directory of Markdown files bidirectionally in sync with a set of Yjs documents.
