@@ -354,6 +354,16 @@ export class Vault extends EventEmitter {
     return write;
   }
 
+  /**
+   * Move or remove saved state in turn with saves, and before shutdown completes.
+   *
+   * Left to run on its own, a rename could finish after the vault closed, so the next start
+   * found the old name's state and reported a document lost while Quire was stopped.
+   */
+  private queueStoreTask(task: () => Promise<void>): void {
+    this.stateWrite = this.stateWrite.catch(() => {}).then(task).catch((error) => { this.emit("error", error); });
+  }
+
   private track(p: Promise<void>): void {
     const wrapped: Promise<void> = p
       .catch((err: unknown) => {
@@ -561,7 +571,8 @@ export class Vault extends EventEmitter {
   private renamed(from: string, to: string): void {
     this.dirtyState.delete(from);
     this.scheduleStateSave(to);
-    void this.store?.rename(from, to).catch(() => {});
+    const store = this.store;
+    if (store) this.queueStoreTask(() => store.rename(from, to));
     this.emit("doc:rename", { from, to });
   }
 
@@ -632,7 +643,8 @@ export class Vault extends EventEmitter {
       if (back) return;
       const content = handle.getContent();
       handle.deleted = true;
-      void this.store?.forget(relPath);
+      const store = this.store;
+      if (store) this.queueStoreTask(() => store.forget(relPath));
       this.emit("doc:delete", { path: relPath, content });
     }, this.opts.renameGraceMs);
     timer.unref?.();
