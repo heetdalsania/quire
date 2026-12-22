@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Make `npx quiredocs` work. The package had two commands and neither shared its name, so npx
+  stopped with "could not determine executable to run".
+
 ### Nothing lost
 
 - Save comments, pending suggestions and agent limits when they change. They were saved only
