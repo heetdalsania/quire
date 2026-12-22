@@ -43,11 +43,15 @@ Chromium, Firefox, and WebKit browser smoke tests.
 
 ```bash
 npm publish --access public --tag beta   # from packages/cli
+npm dist-tag add quiredocs@<version> latest
 git tag v<version>
 git push origin main v<version>
 ```
 
 `prepublishOnly` runs `check:release` first, so a stale bundle cannot be published.
+
+`--tag beta` moves only the `beta` tag. Without the `dist-tag` step, a bare `npx quiredocs` keeps
+installing the previous release.
 
 Until a stable release exists, both npm `beta` and `latest` point to the current public beta so a
 bare `npx quiredocs` receives the safest build. After dogfooding, change the version to `0.1.0`,
