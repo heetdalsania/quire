@@ -70,6 +70,13 @@ jobs:
           curl -fsS http://127.0.0.1:4321/api/files | grep -q smoke.md
           curl -fsS http://127.0.0.1:4321/ | grep -q '<title>Quire</title>'
           echo "packaged binary serves the vault"
+      - name: Run it the way the README says, with npx
+        run: |
+          # An empty folder, so npx has to choose the command from the package itself.
+          mkdir -p /tmp/npx-smoke && cd /tmp/npx-smoke
+          tarball=$(ls "$GITHUB_WORKSPACE"/packages/cli/quiredocs-*.tgz)
+          expected=$(node -p "require('$GITHUB_WORKSPACE/packages/cli/package.json').version")
+          test "$(npx --yes "file:$tarball" --version)" = "$expected"
 
   docker:
     runs-on: ubuntu-latest

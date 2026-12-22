@@ -4,6 +4,7 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "bin": {
+    "quiredocs": "dist/quire.js",
     "quire": "dist/quire.js",
     "quire-mcp": "dist/quire-mcp.js"
   },
