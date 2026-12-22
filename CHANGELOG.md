@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.6 - 2026-12-22
 
 - Make `npx quiredocs` work. The package had two commands and neither shared its name, so npx
   stopped with "could not determine executable to run".
@@ -87,8 +87,11 @@
 
 - Disconnect people using a share link when it is revoked or expires. It was only checked when
   they connected, so someone already inside kept their access.
-- Update `ws`, DOMPurify and other bundled dependencies for new advisories, including memory
-  exhaustion in `ws` by a connected client.
+- Update bundled dependencies to clear published advisories, including memory exhaustion in `ws`
+  by a connected client. Bundled versions include `ws` 8.23.3, DOMPurify 3.5.1, the MCP SDK
+  1.32.2 and Zod 4.6.7. Quire ships as one bundle, so these reach users only through a new
+  release. Two low-severity findings remain, both from KaTeX through Mermaid; the fix needs a new
+  major version of Mermaid, which is being reviewed separately.
 
 ### Several people at once
 
@@ -119,16 +122,6 @@
   self-reported names marked as such. MCP tools `list_activity` and `who_is_here`.
 - Explain a dropped connection: host unreachable, link expired or revoked, or address no
   longer trusted.
-
-## 0.1.0-beta.6 - 2026-11-06
-
-### Security
-
-- Update bundled dependencies to clear published advisories, including DOMPurify 3.4.17 for
-  Markdown preview sanitizing, the MCP SDK 1.32.2, Zod 4.6.7, and transitive `express` stack,
-  `hono`, `fast-uri`, `ip-address` and `qs` fixes. Quire ships as one bundle, so these reach
-  users only through a new release. Two low-severity findings remain in KaTeX through Mermaid,
-  whose fix requires the separately reviewed Mermaid 12 migration.
 
 ### Collaboration
 
