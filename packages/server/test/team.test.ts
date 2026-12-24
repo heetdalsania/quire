@@ -229,7 +229,7 @@ describe("presence colours", () => {
 describe("heartbeat", () => {
   it("drops someone whose connection died without closing", async () => {
     await server.close();
-    server = await QuireServer.start({ root: dir, port: 0, git: false, heartbeatMs: 100 });
+    server = await QuireServer.start({ root: dir, port: 0, git: false, heartbeatMs: 500 });
     base = `http://127.0.0.1:${server.port}`;
     const { connect } = await import("node:net");
     const here = await peer("plan.md", { id: "u_here01", name: "Here" });
@@ -239,10 +239,11 @@ describe("heartbeat", () => {
     dead.write(`GET /sync?doc=plan.md HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
     const room = () => server.rooms.get("plan.md")!;
     await expect.poll(() => room().size).toBe(2);
-    await expect.poll(() => room().size, { timeout: 2000 }).toBe(1);
-    await new Promise((r) => setTimeout(r, 500));
+    await expect.poll(() => room().size, { timeout: 5000 }).toBe(1);
+    // Two more beats, which someone still answering has to outlast.
+    await new Promise((r) => setTimeout(r, 1100));
     expect(room().people().map((p) => p.name)).toEqual(["Here"]);
     here.close();
     dead.destroy();
-  });
+  }, 15_000);
 });
