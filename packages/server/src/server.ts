@@ -459,13 +459,20 @@ export class QuireServer {
     this.wss = wss;
     // A laptop that slept or a tunnel that died leaves its socket open here, and its owner's
     // cursor on everyone's screen. Two missed beats and it is gone.
+    const every = this.opts.heartbeatMs ?? 30_000;
+    let last = Date.now();
     this.heartbeat = setInterval(() => {
+      const now = Date.now();
+      // A beat this late means the host itself was asleep or stalled, and people's answers may
+      // be waiting unread. Ask again rather than disconnecting everyone for the host's pause.
+      const paused = now - last > every * 1.5;
+      last = now;
       this.dropEndedShares();
       for (const client of wss.clients) {
-        if (!this.answered.delete(client)) client.terminate();
+        if (!this.answered.delete(client) && !paused) client.terminate();
         else client.ping();
       }
-    }, this.opts.heartbeatMs ?? 30_000);
+    }, every);
     this.heartbeat.unref?.();
 
     await new Promise<void>((resolve, reject) => {

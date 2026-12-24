@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A host that was asleep or stalled for a moment no longer disconnects everyone when it wakes. It
+  took answers it had not read yet for silence.
+
 ### Agents, comments and new documents
 
 - An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a

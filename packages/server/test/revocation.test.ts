@@ -8,11 +8,13 @@ import { QuireServer } from "../src/index.js";
 let dir: string;
 let server: QuireServer;
 let base: string;
+const start = async (heartbeatMs?: number): Promise<void> => {
+  server = await QuireServer.start({ root: dir, port: 0, git: false, ...(heartbeatMs ? { heartbeatMs } : {}) });
+  base = `http://127.0.0.1:${server.port}`;
+};
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "quire-revoke-"));
   await writeFile(join(dir, "plan.md"), "# Plan\n");
-  server = await QuireServer.start({ root: dir, port: 0, git: false, heartbeatMs: 50 });
-  base = `http://127.0.0.1:${server.port}`;
 });
 afterEach(async () => { await server.close(); await rm(dir, { recursive: true, force: true }); });
 
@@ -31,6 +33,8 @@ const events = async (token: string): Promise<{ ended: () => boolean }> => {
 };
 
 it("disconnects the people using a link when it is revoked, and nobody else", async () => {
+  // The usual 30 second heartbeat, so only revoking can disconnect anyone, and does so at once.
+  await start();
   const mine = server.shares.create({ role: "edit" });
   const theirs = server.shares.create({ role: "edit" });
   const [a, b, stream] = [await connect(mine.token), await connect(theirs.token), await events(mine.token)];
@@ -42,9 +46,10 @@ it("disconnects the people using a link when it is revoked, and nobody else", as
 });
 
 it("disconnects the people using a link when it expires", async () => {
-  const share = server.shares.create({ role: "edit", ttlMs: 200 });
+  await start(500);
+  const share = server.shares.create({ role: "edit", ttlMs: 1500 });
   const [a, stream] = [await connect(share.token), await events(share.token)];
   expect(a.closed()).toBe(false);
-  await expect.poll(a.closed, { timeout: 3000 }).toBe(true);
+  await expect.poll(a.closed, { timeout: 6000 }).toBe(true);
   await expect.poll(stream.ended).toBe(true);
-});
+}, 15_000);
