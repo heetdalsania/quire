@@ -104,12 +104,14 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Agents as peers** | An MCP endpoint lets Claude Code (or any MCP client) join the *same CRDT session* — not rewrite files behind your back |
 | **Attribution** | Every span carries its author. Toggle **Authors** to tint text by who wrote it |
 | **Suggest mode** | Agent edits can be proposed rather than applied. They show inline, and never reach disk until accepted |
+| **Agent limits** | Per document, enforced by the host: edit, propose-only or read-only, character budgets, locked sections, and how many open comments each agent may leave (10 unless you change it). Agents can tighten these, never relax them |
 | **Revert by author** | Remove one agent's contributions without touching the paragraph you wrote beside them |
 | **Comments** | Anchored to text ranges, survive concurrent edits, and are flagged rather than dropped when their anchor is deleted. Reply in the thread, or hand open comments to an agent in one click: it answers in the thread or proposes new wording |
 | **What changed since you were last here** | Come back to a document and see the edits made while you were away, as a redline of the changed paragraphs rather than a line diff, with who made them |
 | **Sign-off** | Approve a version. Everyone sees when the text has changed since, and exactly what changed. Reviewers with a comment link can approve; agents cannot. While a document is approved, an agent's edits arrive as suggestions |
 | **Agent instruction files** | Open `AGENTS.md` or `CLAUDE.md` and see when `CLAUDE.md` never imports `AGENTS.md`, which rules are in only one file, and imports of missing files; one click adds the import |
 | **Outline** | Long documents list their headings in the sidebar; choose one to jump to it |
+| **New documents and templates** | **+** beside the search starts a document from a blank page, a plan, meeting notes, a decision record or a brief for an agent, or from any of your own in `templates/`; `{{title}}` and `{{date}}` are filled in |
 | **Wiki-links** | `[[links]]`, backlinks panel, unresolved links flagged |
 | **Search** | ripgrep-backed, with an in-process fallback |
 | **Mermaid** | Rendered in the live preview |

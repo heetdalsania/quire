@@ -42,7 +42,8 @@ import { type DeletedDocument, openDeleted } from "./deleted.js";
 import { describeCounts, openChanges, summarize } from "./changes.js";
 import { lastSeen, markSeen } from "./since.js";
 import { type Heading, headings, sectionAt } from "./outline.js";
-import { button as sheetButton } from "./dialog.js";
+import { BUILT_IN, documentPath, fill, isTemplatePath, type Template, templateName, titleOf } from "./templates.js";
+import { button as sheetButton, el, field, openDialog } from "./dialog.js";
 import { loadIdentity, saveIdentity, validName } from "./identity.js";
 import {
   type ActivityEvent, CONNECTION_MESSAGES, type VaultTask, diagnoseConnection, relativeTime, renderActivity, renderTasks, safeColor,
@@ -1342,7 +1343,7 @@ insightBtn.onclick = () => {
       try {
         const { summary, policy } = await api<{
           summary: ProvenanceSummary;
-          policy: { mode: string; maxInserts: number; maxDeletes: number; lockedSections: string[] };
+          policy: { mode: string; maxInserts: number; maxDeletes: number; lockedSections: string[]; maxOpenComments: number };
         }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
         slot.replaceChildren();
         renderProvenance(slot, summary);
@@ -1360,8 +1361,18 @@ insightBtn.onclick = () => {
               .then(() => toast(`Agents may now ${mode === "read-only" ? "only read" : mode} this document.`));
           },
         )));
+        const limits = [3, 10, 25, 0];
+        const currentLimit = limits.includes(policy.maxOpenComments) ? policy.maxOpenComments : 10;
+        panel.append(row("Open comments", segmented(
+          limits.map((n) => ({ value: String(n) as string, label: n ? String(n) : "Any" })),
+          String(currentLimit),
+          (value) => {
+            void api(`/api/policy?doc=${encodeURIComponent(current ?? "")}&comments=${value}`, { method: "POST" })
+              .then(() => toast(value === "0" ? "Agents may leave any number of comments here." : `Each agent may have ${value} open comments here at a time.`));
+          },
+        )));
         panel.append(hint(
-          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent session.`,
+          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent session, and ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}. Agents can tighten these, never relax them.`,
         ));
 
         panel.append(document.createElement("hr"));
@@ -1863,7 +1874,66 @@ async function paintPreview(): Promise<void> {
   attachRunButtons();
 }
 
-async function open(path: string): Promise<void> {
+// ---------------------------------------------------------------- new documents
+
+$("#new-doc").onclick = () => void newDocument();
+
+async function newDocument(): Promise<void> {
+  const name = el("input");
+  name.type = "text";
+  name.placeholder = "notes/launch plan";
+  name.autocomplete = "off";
+  name.spellcheck = false;
+  const folder = current?.includes("/") ? current.slice(0, current.lastIndexOf("/") + 1) : "";
+  name.value = folder;
+  const choices: Template[] = [...BUILT_IN, ...allFiles.filter(isTemplatePath).map((path) => ({ name: templateName(path), body: "", path }))];
+  const list = el("div", "", "template-list");
+  list.setAttribute("role", "radiogroup");
+  list.setAttribute("aria-label", "Start from");
+  let chosen = 0;
+  const paint = () => list.querySelectorAll<HTMLButtonElement>("button").forEach((b, i) => b.setAttribute("aria-checked", String(i === chosen)));
+  choices.forEach((template, i) => {
+    const option = sheetButton(template.name, () => { chosen = i; paint(); });
+    option.setAttribute("role", "radio");
+    if (template.path) option.append(el("small", template.path));
+    list.append(option);
+  });
+  paint();
+  const dialog = openDialog("new-doc-dialog", "New document", [
+    field("Name", name, "A folder goes before a slash. .md is added for you."),
+    el("p", "Start from", "sheet-label"),
+    list,
+  ]);
+  const create = sheetButton("Create", () => void go(), "primary");
+  dialog.actions.append(sheetButton("Cancel", dialog.close), create);
+  name.focus();
+  name.setSelectionRange(name.value.length, name.value.length);
+  name.onkeydown = (event) => { if (event.key === "Enter") void go(); };
+
+  async function go(): Promise<void> {
+    const path = documentPath(name.value);
+    if (!path) { dialog.problem.textContent = "Give it a name. Names cannot start with a dot or contain .. or characters like : * ? \" < > |."; return; }
+    if (allFiles.some((f) => f.toLowerCase() === path.toLowerCase())) { dialog.problem.textContent = `${path} already exists.`; return; }
+    create.disabled = true;
+    try {
+      const template = choices[chosen]!;
+      // A vault template is read as it is now, so the newest version is the one used.
+      const body = template.path ? (await ask<{ documents: Array<{ path: string; text: string }> }>("/api/export")).documents.find((d) => d.path === template.path)?.text ?? "" : template.body;
+      dialog.close();
+      await open(path, { create: true });
+      await provider?.synced;
+      if (!view || !ytext || current !== path) return;
+      // Typed in by this person, so it is attributed to them and undoable like any edit.
+      if (ytext.length === 0) view.dispatch({ changes: { from: 0, insert: fill(body, titleOf(path)) } });
+      toast(`Created ${path}.`);
+    } catch (error) {
+      create.disabled = false;
+      dialog.problem.textContent = (error as Error).message;
+    }
+  }
+}
+
+async function open(path: string, options: { create?: boolean } = {}): Promise<void> {
   leaveDocument();
   showCompactDocument();
   const parts = path.split("/");
@@ -1892,6 +1962,8 @@ async function open(path: string): Promise<void> {
 
   const url = new URL(`/sync?doc=${encodeURIComponent(path)}`, location.href);
   if (activeShareToken) url.searchParams.set("share", activeShareToken);
+  // Brings back nothing of a deleted document that had this name.
+  if (options.create) url.searchParams.set("create", "1");
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 
   // Local-first: the document is readable and editable from IndexedDB before -- and
@@ -2566,8 +2638,9 @@ async function boot(): Promise<void> {
   try {
     const info = await api<{
       files: string[]; epoch: string; git: boolean; githubSearch: boolean;
-      exec?: boolean; history?: boolean;
+      exec?: boolean; history?: boolean; canCreate?: boolean;
     }>("/api/files");
+    ($("#new-doc") as HTMLButtonElement).hidden = !info.canCreate;
     allFiles = info.files;
     epoch = info.epoch;
     gitAvailable = info.git;

@@ -33,6 +33,13 @@ export interface AgentPolicy {
    * Empty means no locked sections.
    */
   lockedSections: string[];
+  /**
+   * Unresolved comments one agent may have open on the document; 0 means no limit.
+   *
+   * Agents comment far more readily than people, and a page of agent comments is a page
+   * nobody reads. Past the limit an agent has to wait for answers, or resolve its own.
+   */
+  maxOpenComments: number;
 }
 
 export const DEFAULT_POLICY: AgentPolicy = {
@@ -42,6 +49,7 @@ export const DEFAULT_POLICY: AgentPolicy = {
   // work; runaway insertion is merely noisy and is trivially reverted by author.
   maxDeletes: 2_000,
   lockedSections: [],
+  maxOpenComments: 10,
 };
 
 export function readPolicy(doc: Y.Doc): AgentPolicy {
@@ -52,7 +60,28 @@ export function readPolicy(doc: Y.Doc): AgentPolicy {
     maxInserts: (stored.get("maxInserts") as number) ?? DEFAULT_POLICY.maxInserts,
     maxDeletes: (stored.get("maxDeletes") as number) ?? DEFAULT_POLICY.maxDeletes,
     lockedSections: (stored.get("lockedSections") as string[]) ?? [],
+    maxOpenComments: (stored.get("maxOpenComments") as number) ?? DEFAULT_POLICY.maxOpenComments,
   };
+}
+
+const STRICTNESS: Record<AgentMode, number> = { edit: 0, propose: 1, "read-only": 2 };
+/** 0 means no limit, so it is the loosest value rather than the tightest. */
+const limitOf = (n: number): number => (n > 0 ? n : Number.POSITIVE_INFINITY);
+
+/**
+ * What an agent would loosen by moving from one policy to another, or [] if nothing.
+ *
+ * An agent may tighten its own leash, never loosen it; otherwise an agent that ran out of
+ * budget could raise the budget and carry on, which is the failure the budget exists for.
+ */
+export function loosenedBy(before: AgentPolicy, after: AgentPolicy): string[] {
+  const out: string[] = [];
+  if (STRICTNESS[after.mode] < STRICTNESS[before.mode]) out.push("mode");
+  if (after.maxInserts > before.maxInserts) out.push("insert budget");
+  if (after.maxDeletes > before.maxDeletes) out.push("delete budget");
+  if (limitOf(after.maxOpenComments) > limitOf(before.maxOpenComments)) out.push("open comment limit");
+  if (before.lockedSections.some((s) => !after.lockedSections.includes(s))) out.push("locked sections");
+  return out;
 }
 
 export function writePolicy(doc: Y.Doc, policy: Partial<AgentPolicy>): AgentPolicy {
@@ -63,6 +92,7 @@ export function writePolicy(doc: Y.Doc, policy: Partial<AgentPolicy>): AgentPoli
     stored.set("maxInserts", next.maxInserts);
     stored.set("maxDeletes", next.maxDeletes);
     stored.set("lockedSections", next.lockedSections);
+    stored.set("maxOpenComments", next.maxOpenComments);
   }, "policy");
   return next;
 }

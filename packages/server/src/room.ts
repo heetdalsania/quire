@@ -10,7 +10,7 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { AgentBudget, type DocHandle, isCommentOnlyUpdate, measureUpdate, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { AgentBudget, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -276,6 +276,16 @@ export class Room {
             return;
           }
           if (budget) {
+            const loosened = this.loosensPolicy(message);
+            if (loosened) {
+              this.refuse(socket, loosened);
+              return;
+            }
+            const crowded = this.tooManyOpenComments(message);
+            if (crowded) {
+              this.refuse(socket, crowded);
+              return;
+            }
             const verdict = this.admitAgentUpdate(socket, budget, message);
             if (!verdict.allowed) {
               // Tell the agent why, so it can fall back to proposing rather than
@@ -322,6 +332,67 @@ export class Room {
    * refusals. Every client answers the server's opening request with an update, usually
    * empty, and treating that as a refused edit would reload a read-only reader forever.
    */
+  /**
+   * Refuse an agent's new comment once it has as many open as the document allows.
+   *
+   * Tried on a copy, like the other checks here: only updates that touch comments pay for it,
+   * and replies or resolving never count, since they answer comments rather than add them.
+   */
+  /** An agent may tighten the document's agent policy, and only a person may relax it. */
+  private loosensPolicy(message: Uint8Array): string | null {
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return null;
+      const update = decoding.readVarUint8Array(decoder);
+      if (!updateTargets(update, this.handle.doc).has("agentPolicy")) return null;
+      const candidate = new Y.Doc();
+      try {
+        Y.applyUpdate(candidate, Y.encodeStateAsUpdate(this.handle.doc));
+        Y.applyUpdate(candidate, update);
+        const loosened = loosenedBy(readPolicy(this.handle.doc), readPolicy(candidate));
+        return loosened.length
+          ? `An agent cannot relax its own limits (${loosened.join(", ")}). A person can change them in the Insight panel.`
+          : null;
+      } finally {
+        candidate.destroy();
+      }
+    } catch {
+      // Unreadable is not admitted: the policy is the one thing an agent must not get round.
+      return "An agent cannot relax its own limits. A person can change them in the Insight panel.";
+    }
+  }
+
+  private tooManyOpenComments(message: Uint8Array): string | null {
+    const limit = readPolicy(this.handle.doc).maxOpenComments;
+    if (!limit || limit <= 0) return null;
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return null;
+      const update = decoding.readVarUint8Array(decoder);
+      if (!updateTargets(update, this.handle.doc).has("comments")) return null;
+      const before = openThreadsByAuthor(this.handle.doc);
+      const candidate = new Y.Doc();
+      try {
+        Y.applyUpdate(candidate, Y.encodeStateAsUpdate(this.handle.doc));
+        Y.applyUpdate(candidate, update);
+        for (const [author, open] of openThreadsByAuthor(candidate)) {
+          if (open > limit && open > (before.get(author) ?? 0)) {
+            return `You already have ${limit} open comments on this document, the most it allows. Wait for people to answer them, or resolve the ones that are done, before adding more.`;
+          }
+        }
+      } finally {
+        candidate.destroy();
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   private wouldChange(message: Uint8Array): boolean {
     try {
       const decoder = decoding.createDecoder(message);

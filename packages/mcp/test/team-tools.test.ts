@@ -101,3 +101,15 @@ it("checks the vault's agent instruction files", async () => {
   expect(report).toContain("CLAUDE.md [not-imported]");
   expect(report).toContain("CLAUDE.md [differs]");
 });
+
+it("keeps an agent from relaxing its own limits or burying a document in comments", async () => {
+  expect(await call("set_agent_policy", { path: "plan.md", max_deletes: 99_999 })).toBe("An agent cannot relax its own limits (delete budget). A person can change them in the Insight panel.");
+  expect(await call("set_agent_policy", { path: "plan.md", max_open_comments: 2 })).toContain("2 open comments per agent");
+  expect(await call("get_agent_policy", { path: "plan.md" })).toContain("open comments:  2 per agent");
+  expect(await call("add_comment", { path: "plan.md", quote: "No date", body: "When?" })).toBe("Comment added to plan.md.");
+  expect(await call("add_comment", { path: "plan.md", quote: "Later", body: "How much later?" })).toBe("Comment added to plan.md.");
+  expect(await call("add_comment", { path: "plan.md", quote: "Check me", body: "One more" })).toBe(
+    "You already have 2 open comments on this document, the most it allows. Wait for people to answer them, or resolve the ones that are done, before adding more.",
+  );
+  expect(new CommentStore(server.vault.getDoc("plan.md").doc).list().map((c) => c.body)).toEqual(["When?", "How much later?"]);
+});

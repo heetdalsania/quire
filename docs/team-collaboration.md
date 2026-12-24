@@ -159,6 +159,17 @@ one of them, which rules `CLAUDE.md` repeats from a file it already imports, and
 point at files that are not there. **Add @AGENTS.md to CLAUDE.md** makes the import as your own,
 undoable edit. Agents can run the same check with `check_instructions`.
 
+**New documents and templates.** **+** beside the search box starts a document, in the folder
+of the one you have open unless you name another. Start from a blank page, a plan, meeting notes,
+a decision record or a brief for an agent, or from any Markdown file the team keeps in
+`templates/`, with `{{title}}` and `{{date}}` filled in. Edit links that cover the whole vault can
+start documents; links for some documents, comment links and view links cannot.
+
+**Fewer agent comments.** Each agent may have 10 open comments on a document at a time. Past
+that, the host refuses its next comment and tells it to wait for answers or resolve the ones that
+are done; replies do not count. Change the limit, or remove it, under **Agent leash > Open
+comments**. Agents can lower it but not raise it, and the same goes for every other agent limit.
+
 **Long documents and sharing everything.** A document with three or more headings shows an
 **Outline** in the sidebar; choose a heading to go to it. **Export > Whole vault** downloads every
 document the link can read as one HTML page that opens offline in any browser, with a list of

@@ -62,6 +62,11 @@ not declare itself an agent and will not receive agent budgets. Capabilities con
 documents and role a caller receives; the leash controls well-behaved agent activity inside that
 role. Treat the link as the lock and the leash as a separate damage limit.
 
+A connection that declares itself an agent may tighten the leash but not relax it: the host
+refuses an agent's change to the mode, budgets, open comment limit or locked sections that would
+loosen any of them. Before 0.1.0-beta.7 only Quire's own MCP tool checked the mode, and an agent
+could raise its budgets, which let one that ran out of budget carry on.
+
 ## Where collaboration state lives
 
 The Markdown file holds the text. Everything else -- authorship, comments, provenance,

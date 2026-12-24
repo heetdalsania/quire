@@ -17,6 +17,7 @@ import {
   knownAuthors,
   pendingSuggestions,
   proposeDelete,
+  loosenedBy,
   readPolicy,
   runAt,
   sections,
@@ -595,6 +596,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           `mode:           ${policy.mode}`,
           `insert budget:  ${policy.maxInserts} characters per session`,
           `delete budget:  ${policy.maxDeletes} characters per session`,
+          `open comments:  ${policy.maxOpenComments || "no limit"} per agent`,
           `locked:         ${policy.lockedSections.join(", ") || "(none)"}`,
           `sections here:  ${headings.join(", ") || "(none)"}`,
         ].join("\n"),
@@ -614,6 +616,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         mode: z.enum(["edit", "propose", "read-only"]).optional(),
         max_inserts: z.number().optional(),
         max_deletes: z.number().optional(),
+        max_open_comments: z.number().int().min(0).optional().describe("Open comments one agent may have here; 0 means no limit."),
         locked_sections: z.array(z.string()).optional(),
       },
     },
@@ -623,12 +626,14 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         mode,
         max_inserts,
         max_deletes,
+        max_open_comments,
         locked_sections,
       }: {
         path: string;
         mode?: "edit" | "propose" | "read-only" | undefined;
         max_inserts?: number | undefined;
         max_deletes?: number | undefined;
+        max_open_comments?: number | undefined;
         locked_sections?: string[] | undefined;
       }) => {
         const session = await join(path);
@@ -650,16 +655,23 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           );
         }
 
-        const next = writePolicy(session.doc, {
+        const wanted = {
+          ...current,
           ...(mode ? { mode } : {}),
           ...(max_inserts !== undefined ? { maxInserts: max_inserts } : {}),
           ...(max_deletes !== undefined ? { maxDeletes: max_deletes } : {}),
+          ...(max_open_comments !== undefined ? { maxOpenComments: max_open_comments } : {}),
           ...(locked_sections ? { lockedSections: locked_sections } : {}),
-        });
+        };
+        const loosened = loosenedBy(current, wanted);
+        if (loosened.length) {
+          return fail(`An agent cannot relax its own limits (${loosened.join(", ")}). A person can change them in the Insight panel.`);
+        }
+        const next = writePolicy(session.doc, wanted);
         await session.settle();
         const refused = await refusals(session);
         if (refused) return fail(refused);
-        return ok(`Policy for ${path}: ${next.mode}, +${next.maxInserts}/-${next.maxDeletes}, locked: ${next.lockedSections.join(", ") || "none"}`);
+        return ok(`Policy for ${path}: ${next.mode}, +${next.maxInserts}/-${next.maxDeletes}, ${next.maxOpenComments || "unlimited"} open comments per agent, locked: ${next.lockedSections.join(", ") || "none"}`);
       },
     ),
   );
