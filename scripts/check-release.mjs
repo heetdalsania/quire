@@ -37,7 +37,13 @@ for (const entry of ["dist/quire.js", "dist/quire-mcp.js"]) {
 
 const pkg = JSON.parse(await readFile(join(cli, "package.json"), "utf8"));
 const expectedLicense = "AGPL-3.0-or-later";
-const expectedBins = { quire: "dist/quire.js", "quire-mcp": "dist/quire-mcp.js" };
+// `npx quiredocs` only works if a command has the package's own name: with several commands
+// and no match, npx refuses to choose one.
+const expectedBins = {
+  quiredocs: "dist/quire.js",
+  quire: "dist/quire.js",
+  "quire-mcp": "dist/quire-mcp.js",
+};
 const forbiddenInstallScripts = ["preinstall", "install", "postinstall"];
 
 // The bundles must actually start. Nothing else here proves that.
