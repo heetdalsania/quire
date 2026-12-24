@@ -31,6 +31,17 @@ export interface CommentThread {
 
 const COMMENTS_KEY = "comments";
 
+/** Unresolved threads in a document, counted by who started them. */
+export function openThreadsByAuthor(doc: Y.Doc): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const thread of doc.getArray<Y.Map<unknown>>(COMMENTS_KEY).toArray()) {
+    if (!(thread instanceof Y.Map) || thread.get("resolved") === true) continue;
+    const author = String(thread.get("authorId") ?? "");
+    counts.set(author, (counts.get(author) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /** Assigned to whichever agent picks it up first. The one that answers then owns it. */
 export const ANY_AGENT = "agent:any";
 

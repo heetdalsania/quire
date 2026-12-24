@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Agents, comments and new documents
+
+- An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a
+  propose-only or read-only document back to edit: the host did not check changes to the agent
+  policy. It now refuses any agent change that loosens the mode, a budget, the comment limit or
+  the locked sections. Agents can still tighten them.
+- Each agent may have 10 open comments on a document at a time, enforced by the host. Replies
+  do not count, resolving one makes room, and **Agent leash > Open comments** changes the limit
+  or removes it. MCP `set_agent_policy` takes `max_open_comments`.
+- Start a document from the browser with **+** beside the search: blank, plan, meeting notes,
+  decision record, brief for an agent, or any template in the vault's `templates/` folder.
+
 ### Dependencies
 
 - Mermaid 13, a rewrite of the diagram renderer. Diagrams render as before, with strict

@@ -923,6 +923,8 @@ export class QuireServer {
         githubSearch: owner && Boolean(this.opts.githubSearch),
         exec: owner && Boolean(this.opts.allowExec),
         history: this.opts.history === true,
+        // A link for some documents cannot start others.
+        canCreate: owner || (share?.role === "edit" && !share.path),
       });
       return;
     }
@@ -1179,8 +1181,11 @@ export class QuireServer {
       const handle = this.vault.getDoc(path);
       const mode = url.searchParams.get("mode");
       const locked = url.searchParams.get("locked");
+      const comments = url.searchParams.get("comments");
+      if (comments !== null && !/^\d{1,4}$/.test(comments)) return json({ error: "comments must be a whole number; 0 means no limit" }, 400);
       json({
         policy: writePolicy(handle.doc, {
+          ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
           ...(mode ? { mode: mode as "edit" | "propose" | "read-only" } : {}),
           ...(locked !== null ? { lockedSections: locked ? locked.split("|") : [] } : {}),
         }),
