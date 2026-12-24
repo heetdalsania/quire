@@ -8,9 +8,17 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to a pull request replaces its older run, which frees runners. Runs on main
+# are never cancelled: each one is the record for its commit.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
+    # The branch rules require these checks by name, so the name must not include the runner.
+    name: test (${{ matrix.os }}, ${{ matrix.node }})
+    runs-on: ${{ matrix.runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +26,12 @@ jobs:
         # platform, so it is worth proving on more than one.
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: ["22", "24"]
+        include:
+          # macos-latest is Apple silicon, which GitHub often had none of: the job was
+          # cancelled after 15 minutes without running, and main showed as failing. Quire has
+          # no native code of its own, and this is the same macOS version, on a free standard runner.
+          - os: macos-latest
+            runner: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
