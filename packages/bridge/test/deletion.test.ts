@@ -1,8 +1,8 @@
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CommentStore, Vault } from "../src/index.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommentStore, DocStore, Vault } from "../src/index.js";
 
 let dir: string;
 let vault: Vault;
@@ -65,5 +65,28 @@ describe("files that go away", () => {
     vault = await Vault.open({ root: dir });
     expect(new CommentStore(vault.getDoc("final.md").doc).list().map((c) => c.body)).toEqual(["Keep me"]);
     expect(vault.lostWhileStopped).toEqual([]);
+  });
+
+  it("finishes moving a renamed document's state before it closes", async () => {
+    // A slow disk, or a busy test runner: the move had not finished when the vault closed.
+    const move = DocStore.prototype.rename;
+    const slow = vi.spyOn(DocStore.prototype, "rename").mockImplementation(async function (this: DocStore, from, to) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return move.call(this, from, to);
+    });
+    try {
+      const handle = vault.getDoc("plan.md");
+      new CommentStore(handle.doc).add({ text: handle.text, from: 0, to: 6, body: "Keep me", authorId: "u_a", authorName: "Ann" });
+      await vault.persistDocumentNow("plan.md");
+      const renamed = new Promise((resolve) => vault.once("doc:rename", resolve));
+      await rename(join(dir, "plan.md"), join(dir, "final.md"));
+      await renamed;
+      await vault.close();
+    } finally {
+      slow.mockRestore();
+    }
+    vault = await Vault.open({ root: dir });
+    expect(vault.lostWhileStopped).toEqual([]);
+    expect(new CommentStore(vault.getDoc("final.md").doc).list().map((c) => c.body)).toEqual(["Keep me"]);
   });
 });

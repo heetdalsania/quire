@@ -11,10 +11,12 @@
     }
   },
   "main": "./dist/src/index.js",
-  "scripts": { "build": "tsc --build" },
+  "scripts": {
+    "build": "tsc --build"
+  },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@quire/bridge": "*",
-    "@modelcontextprotocol/sdk": "^1.32.2",
     "yjs": "^13.6.33"
   }
 }

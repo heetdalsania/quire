@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Mermaid 13, a rewrite of the diagram renderer. Diagrams render as before, with strict
+  security, and the web app is about a tenth smaller. Chokidar 6 watches folders natively on
+  macOS and Windows, which fixes `EBADF` errors when watching many files on macOS. The MCP
+  SDK, `ws` and CodeMirror's Markdown mode take patch updates.
+- A document renamed just before Quire stopped could be reported, at the next start, as lost
+  while Quire was stopped: moving its saved state was not finished before shutdown.
+
 ## 0.1.0-beta.6 - 2026-12-22
 
 - Make `npx quiredocs` work. The package had two commands and neither shared its name, so npx
