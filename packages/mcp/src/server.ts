@@ -45,6 +45,10 @@ export interface McpOptions {
   shareToken?: string;
 }
 
+/** Filled in from the published package's version when the release is bundled. */
+declare const __QUIRE_VERSION__: string | undefined;
+const VERSION = typeof __QUIRE_VERSION__ === "string" ? __QUIRE_VERSION__ : "0.0.0-development";
+
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
 
@@ -169,7 +173,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     return ((await res.json()) as { files: string[] }).files;
   };
 
-  const server = new McpServer({ name: "quire", version: "0.1.0-beta.1" });
+  const server = new McpServer({ name: "quire", version: VERSION });
 
   server.registerTool(
     "list_documents",

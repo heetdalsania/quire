@@ -19,6 +19,9 @@
 
 ### Dependencies
 
+- `hono`, which the MCP SDK brings in, moves to a version without advisory GHSA-fchq-xxfc-3c5m. The
+  advisory is about its AWS Lambda adapters, which Quire does not use.
+- `quire-mcp` tells MCP clients its real version. It always said `0.1.0-beta.1`.
 - Mermaid 13, a rewrite of the diagram renderer. Diagrams render as before, with strict
   security, and the web app is about a tenth smaller. Chokidar 6 watches folders natively on
   macOS and Windows, which fixes `EBADF` errors when watching many files on macOS. The MCP
