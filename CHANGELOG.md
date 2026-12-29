@@ -42,6 +42,10 @@ replacement could delete text. Read-only mode did hold. `SECURITY.md` has the de
 - Each agent may have 10 open comments on a document at a time, enforced by the host. Replies
   do not count, resolving one makes room, and **Agent leash > Open comments** changes the limit
   or removes it. MCP `set_agent_policy` takes `max_open_comments`.
+- When reverting or restoring an agent's edits works but saving fails, Quire says so and offers
+  **Try saving again**. It said the action "may have applied", and trying again could also remove
+  what the agent wrote since. Repeating the same request now only finishes the save. The host also
+  tries the save again itself.
 - Start a document from the browser with **+** beside the search: blank, plan, meeting notes,
   decision record, brief for an agent, or any template in the vault's `templates/` folder.
 

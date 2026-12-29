@@ -261,8 +261,16 @@ export class Vault extends EventEmitter {
     const timer = this.writeTimers.get(relPath);
     if (timer) clearTimeout(timer);
     this.writeTimers.delete(relPath);
-    await this.writeNow(relPath);
-    await this.saveStateNow(relPath);
+    try {
+      await this.writeNow(relPath);
+      await this.saveStateNow(relPath);
+    } catch (error) {
+      // The caller is told, and the change stays due: otherwise nothing would write it until
+      // the next edit, and stopping Quire would lose it.
+      this.scheduleWrite(relPath);
+      this.scheduleStateSave(relPath);
+      throw error;
+    }
   }
 
   async close(): Promise<void> {

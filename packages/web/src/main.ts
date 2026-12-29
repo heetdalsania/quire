@@ -103,6 +103,12 @@ async function refreshConversation(): Promise<void> {
 }
 const agentsEl = $("#agents");
 const agentsSection = $("#agents-section");
+interface RevertNotice {
+  text: string;
+  /** Offered when the host says the change was applied and only saving it failed. */
+  retry?: () => void;
+}
+
 interface RevertSummary {
   id: string;
   agentName: string;
@@ -496,7 +502,7 @@ function applyIdentity(): void {
 
 let revertHistory: RevertSummary[] = [];
 /** Stays on screen until dismissed: an unknown outcome outlives any toast. */
-let revertNotice: string | null = null;
+let revertNotice: RevertNotice | null = null;
 let revertRefresh = 0;
 const UNCONFIRMED_REVERT =
   "The outcome could not be confirmed. Check the document and the history below before retrying.";
@@ -567,25 +573,34 @@ async function changeAgentEdits(action: "revert" | "restore", agentName: string,
   if (!path || shareRole === "view" || shareRole === "comment") return;
   const actor = await confirmRevert(action, agentName);
   if (!actor || current !== path) return;
+  // Names this one decision, so that sending it again can only finish it. (`randomUUID` is missing
+  // on plain-HTTP addresses, which teammates on a private network use.)
+  const request = [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  await sendAgentEdits(path, { action, doc: path, actor, request, ...field });
+}
+
+async function sendAgentEdits(path: string, body: { action: "revert" | "restore" } & Record<string, string>): Promise<void> {
+  if (current !== path) return;
   revertNotice = null;
   renderRail();
-  let notice: string | null = UNCONFIRMED_REVERT;
+  let notice: RevertNotice | null = { text: UNCONFIRMED_REVERT };
   try {
     const response = await fetch(withShare("/api/reverts"), {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, doc: path, actor, ...field }),
+      body: JSON.stringify(body),
     });
     // A tunnel or proxy answers with HTML when the host is away, so the body may not be JSON.
-    const result = await response.json().catch(() => null) as { error?: string } | null;
+    const result = await response.json().catch(() => null) as { applied?: boolean; saved?: boolean; error?: string } | null;
     if (response.ok && result) {
       notice = null;
-      toast(action === "revert" ? "Agent edits reverted. Restore is available below." : "Agent edits restored.");
+      toast(body.action === "revert" ? "Agent edits reverted. Restore is available below." : "Agent edits restored.");
     } else if (response.status < 500) {
       // A plain refusal: nothing changed, so there is nothing to investigate.
       notice = null;
       toast(result?.error ?? "Could not update agent edits", true);
     } else if (result?.error) {
-      notice = result.error;
+      notice = { text: result.error };
+      if (result.applied && result.saved === false) notice.retry = () => void sendAgentEdits(path, body);
     }
   } catch {
     // The request may have reached the server before the connection dropped.
@@ -1750,11 +1765,19 @@ function renderRail(): void {
     row.className = "revert-notice";
     row.setAttribute("role", "alert");
     const message = document.createElement("span");
-    message.textContent = revertNotice;
+    message.textContent = revertNotice.text;
     const dismiss = document.createElement("button");
     dismiss.textContent = "Dismiss";
     dismiss.onclick = () => { revertNotice = null; renderRail(); };
-    row.append(message, dismiss);
+    const buttons = document.createElement("div");
+    if (revertNotice.retry) {
+      const retry = document.createElement("button");
+      retry.textContent = "Try saving again";
+      retry.onclick = revertNotice.retry;
+      buttons.append(retry);
+    }
+    buttons.append(dismiss);
+    row.append(message, buttons);
     return row;
   })()];
   agentsEl.replaceChildren(
