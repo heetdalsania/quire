@@ -290,6 +290,7 @@ If Quire solves a problem you care about, starring the repository helps other pe
 | [RELEASING.md](./RELEASING.md) | How to build, verify and publish a release |
 | [CHANGELOG.md](./CHANGELOG.md) | What is in each version |
 | [docs/agent-limits.md](./docs/agent-limits.md) | How agent limits are checked, the test behind each rule, and what they do not protect against |
+| [docs/performance.md](./docs/performance.md) | Measured times and memory on one computer, and how to measure yours |
 | [docs/markdown-roundtrip.md](./docs/markdown-roundtrip.md) | Reproducible Quire and Google Docs Markdown fidelity comparison |
 | [tools/recorder](./tools/recorder) | Regenerates `docs/demo.gif` from the real app |
 
