@@ -7,6 +7,10 @@
 
 ### Agents, comments and new documents
 
+- A refused MCP edit no longer deletes text. `edit_document` sent a replacement as a deletion and
+  then an insertion, so when the insertion went over budget the original words were already gone.
+  Edits, suggestions and answers to assignments now reach the host as one change, accepted or
+  refused whole.
 - An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a
   propose-only or read-only document back to edit: the host did not check changes to the agent
   policy. It now refuses any agent change that loosens the mode, a budget, the comment limit or

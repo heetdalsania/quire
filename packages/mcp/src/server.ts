@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ATTR_RUN,
   type Author,
+  authorOrigin,
   ANY_AGENT,
   CommentStore,
   type CommentThread,
@@ -94,6 +95,17 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     const policy = readPolicy(session.doc);
     const hit = isRangeLocked(session.text.toString(), policy.lockedSections, from, to);
     return hit ? `"${hit.heading}" is locked against agent edits in this document.` : null;
+  };
+
+  /**
+   * Make a change the host judges as one update.
+   *
+   * The host accepts or refuses whole updates, and each Yjs transaction sends its own. A
+   * replacement sent as a deletion and then an insertion can have only its deletion accepted,
+   * which loses the words it was meant to replace. Nested transactions join the outer one.
+   */
+  const atomically = (session: AgentSession, change: () => void): void => {
+    session.doc.transact(change, authorOrigin(author.id));
   };
 
   const sessions = new Map<string, AgentSession>();
@@ -249,24 +261,23 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const forced = policy.mode === "propose" || yielded.defer || approvedBy !== null;
       const suggestionId = suggest || forced ? newSuggestionId() : undefined;
 
-      const runId = session.beginRun("edit_document", reason ?? null, model);
       session.announce({ anchor: first, head: first + old_text.length });
-
-      if (suggestionId) {
-        // Show both sides: the removal is proposed, the replacement sits beside it.
-        if (old_text.length > 0) {
-          proposeDelete(session.text, first, first + old_text.length, author, suggestionId);
-        }
-        insertAttributed(session.text, first + old_text.length, new_text, author, {
-          suggestion: suggestionId,
-          run: runId,
-        });
-      } else {
-        session.doc.transact(() => {
+      atomically(session, () => {
+        const runId = session.beginRun("edit_document", reason ?? null, model);
+        if (suggestionId) {
+          // Show both sides: the removal is proposed, the replacement sits beside it.
+          if (old_text.length > 0) {
+            proposeDelete(session.text, first, first + old_text.length, author, suggestionId);
+          }
+          insertAttributed(session.text, first + old_text.length, new_text, author, {
+            suggestion: suggestionId,
+            run: runId,
+          });
+        } else {
           session.text.delete(first, old_text.length);
-        }, `author:${author.id}`);
-        insertAttributed(session.text, first, new_text, author, { run: runId });
-      }
+          insertAttributed(session.text, first, new_text, author, { run: runId });
+        }
+      });
 
       await session.settle();
       const refused = await refusals(session);
@@ -726,16 +737,15 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         const thread = comments.list().find((t) => t.id === thread_id);
         if (!thread) return fail(`No comment ${thread_id} in ${path}`);
         if (!thread.range) return fail("That comment's anchor text has been deleted.");
-        if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
-
-        const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
+        const { from, to } = thread.range;
         const suggestionId = newSuggestionId();
-        proposeDelete(session.text, thread.range.from, thread.range.to, author, suggestionId);
-        insertAttributed(session.text, thread.range.to, new_text, author, {
-          suggestion: suggestionId,
-          run: runId,
+        atomically(session, () => {
+          if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
+          const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
+          proposeDelete(session.text, from, to, author, suggestionId);
+          insertAttributed(session.text, to, new_text, author, { suggestion: suggestionId, run: runId });
+          comments.reply(thread_id, note ?? "Proposed a change.", author.id, author.name);
         });
-        comments.reply(thread_id, note ?? "Proposed a change.", author.id, author.name);
         await session.settle();
         const refused = await refusals(session);
         if (refused) return fail(refused);
@@ -876,8 +886,10 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         : done === false || needs_review === false ? "open" as const : undefined;
       const next = changeTask(found.task.source, { state, due });
       if (next === found.task.source) return ok("Already so; nothing changed.");
-      const runId = session.beginRun("set_task", null, model);
-      writeTask(session.text, found.start, found.task.source, next, author, runId);
+      atomically(session, () => {
+        const runId = session.beginRun("set_task", null, model);
+        writeTask(session.text, found.start, found.task.source, next, author, runId);
+      });
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
