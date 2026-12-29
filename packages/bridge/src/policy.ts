@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { committedText } from "./attribution.js";
+import { headingLines, headings } from "./headings.js";
 
 /**
  * Agent leashes.
@@ -30,7 +31,8 @@ export interface AgentPolicy {
   /** Characters one agent may delete before a person has to step in. */
   maxDeletes: number;
   /**
-   * Headings whose sections agents must not touch, matched on heading text.
+   * Headings whose sections agents must not touch, matched on heading text. A section
+   * includes the smaller headings under it.
    * Empty means no locked sections.
    */
   lockedSections: string[];
@@ -257,29 +259,35 @@ export interface Section {
   to: number;
 }
 
-/** Split a Markdown document into heading-delimited sections. */
+/** Split a Markdown document at every heading, so each stretch of text is in one section. */
 export function sections(markdown: string): Section[] {
-  const out: Section[] = [];
-  const pattern = /^(#{1,6})\s+(.+)$/gm;
-  const found: Array<{ heading: string; start: number }> = [];
-  for (const match of markdown.matchAll(pattern)) {
-    found.push({ heading: match[2]!.trim(), start: match.index ?? 0 });
-  }
-  for (let i = 0; i < found.length; i++) {
-    out.push({
-      heading: found[i]!.heading,
-      from: found[i]!.start,
-      to: found[i + 1]?.start ?? markdown.length,
-    });
-  }
-  return out;
+  const found = headings(markdown);
+  return found.map(({ text, from }, i) => ({ heading: text, from, to: found[i + 1]?.from ?? markdown.length }));
 }
 
-/** Character ranges an agent must not touch, given the document's locked headings. */
+/** Headings are matched on their words, not on case, emphasis or closing marks. */
+const headingName = (heading: string): string =>
+  heading.replace(/[ \t]+#+[ \t]*$/, "").replace(/[*_`]/g, "").trim().toLowerCase();
+
+/**
+ * Character ranges an agent must not touch, given the document's locked headings.
+ *
+ * A locked section runs to the next heading of the same or a higher level, so what is nested
+ * in it is locked too, and a `# comment` in a code block does not end it.
+ *
+ * A locked heading counts even when it is inside a code block. Someone typing the opening
+ * marks of a block above it would otherwise unlock everything below until they typed the
+ * closing ones.
+ */
 export function lockedRanges(markdown: string, locked: string[]): Section[] {
   if (locked.length === 0) return [];
-  const wanted = new Set(locked.map((h) => h.trim().toLowerCase()));
-  return sections(markdown).filter((s) => wanted.has(s.heading.toLowerCase()));
+  const wanted = new Set(locked.map(headingName));
+  const lines = headingLines(markdown);
+  return lines.filter((h) => wanted.has(headingName(h.text))).map(({ text, from, level }) => ({
+    heading: text,
+    from,
+    to: lines.find((h) => h.real && h.from > from && h.level <= level)?.from ?? markdown.length,
+  }));
 }
 
 export function isRangeLocked(

@@ -145,6 +145,17 @@ describe("locked sections", () => {
     expect(await disk()).toBe(START);
   });
 
+  it.each([
+    ["a smaller heading", "# A\n\n## Locked\n\nTop.\n\n### Child\n\nInner.\n"],
+    ["a comment in a code block", "## Locked\n\n```bash\n# install\nnpm ci\n```\n\nInner.\n"],
+  ])("reach past %s", async (_what, content) => {
+    await call("create_document", { path: "other.md", content });
+    policy({ lockedSections: ["Locked"] }, "other.md");
+    expect((await call("edit_document", { path: "other.md", old_text: "Inner.", new_text: "Edited." })).text)
+      .toBe("\"Locked\" is locked against agent edits in this document.");
+    expect(await disk("other.md")).toBe(content);
+  });
+
   it("does not stop work in the rest of the document", async () => {
     policy({ lockedSections: ["Locked"] });
     expect((await call("set_task", task)).failed).toBe(false);

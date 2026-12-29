@@ -236,3 +236,49 @@ describe("what agents have spent on a document", () => {
     expect(measureUpdate(everything, d)).toEqual({ inserted: 0, deleted: 0 });
   });
 });
+
+describe("how far a lock reaches", () => {
+  const locks = (markdown: string, ...names: string[]) => lockedRanges(markdown, names).map((s) => markdown.slice(s.from, s.to));
+
+  it("covers smaller headings and stops at one of the same or a higher level", () => {
+    const section = "## Rules\n\nTop.\n\n### Child\n\n#### Deeper\n\nInner.\n\n";
+    expect(locks(`# A\n\n${section}## Next\n\nOpen.\n`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}# B\n\nOpen.\n`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}`, "Child")).toEqual([section.slice(section.indexOf("### Child"))]);
+  });
+
+  it.each([
+    ["backtick", "```bash\n# install\nnpm ci\n```\n"],
+    ["tilde", "~~~\n# install\n~~~\n"],
+    ["longer", "````md\n```\n# install\n```\n# more\n````\n"],
+    ["mixed", "```\n~~~\n# install\n```\n"],
+    ["indented", "  ```\n# install\n  ```\n"],
+  ])("is not ended by a comment in a %s code block", (_kind, code) => {
+    const section = `## Rules\n\n${code}\nAfter code.\n\n`;
+    expect(locks(`${section}## Next\n`, "Rules")).toEqual([section]);
+  });
+
+  it("runs to the end when a code block in it is never closed", () => {
+    const markdown = "## Rules\n\n```\n# install\n\n## Next\n\nText.\n";
+    expect(locks(markdown, "Rules")).toEqual([markdown]);
+  });
+
+  it("holds while someone is typing a code block above it", () => {
+    const typing = "# A\n\n```\n\n## Rules\n\nKeep.\n";
+    expect(locks(typing, "Rules")).toEqual(["## Rules\n\nKeep.\n"]);
+    expect(changedLockedSection(typing, typing.replace("Keep", "Lose"), ["Rules"])).toBe("Rules");
+  });
+
+  it("covers every section with the name, however the heading is dressed", () => {
+    const markdown = "## Rules\n\nOne.\n\n## Next\n\n## **rules** ##\n\nTwo.\n";
+    expect(locks(markdown, "Rules")).toEqual(["## Rules\n\nOne.\n\n", "## **rules** ##\n\nTwo.\n"]);
+    expect(locks(markdown, "**RULES** ##")).toHaveLength(2);
+    expect(locks("## Rules\r\n\r\nOne.\r\n\r\n## Next\r\n", "Rules")).toEqual(["## Rules\r\n\r\nOne.\r\n\r\n"]);
+  });
+
+  it("does not mistake an opening rule for front matter", () => {
+    expect(sections("---\n\n# A\n\nText.\n").map((s) => s.heading)).toEqual(["A"]);
+    expect(sections("---\n# yaml\n---\n# A\n").map((s) => s.heading)).toEqual(["A"]);
+  });
+});
