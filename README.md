@@ -104,7 +104,7 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Agents as peers** | An MCP endpoint lets Claude Code (or any MCP client) join the *same CRDT session* — not rewrite files behind your back |
 | **Attribution** | Every span carries its author. Toggle **Authors** to tint text by who wrote it |
 | **Suggest mode** | Agent edits can be proposed rather than applied. They show inline, and never reach disk until accepted |
-| **Agent limits** | Per document, enforced by the host: edit, propose-only or read-only, character budgets, locked sections, and how many open comments each agent may leave (10 unless you change it). Agents can tighten these, never relax them |
+| **Agent limits** | Per document, enforced by the host on connections that declare themselves agents: edit, propose-only or read-only, character budgets, locked sections, and how many open comments each agent may leave (10 unless you change it). Agents can tighten these, never relax them. [How they work](./docs/agent-limits.md) |
 | **Revert by author** | Remove one agent's contributions without touching the paragraph you wrote beside them |
 | **Comments** | Anchored to text ranges, survive concurrent edits, and are flagged rather than dropped when their anchor is deleted. Reply in the thread, or hand open comments to an agent in one click: it answers in the thread or proposes new wording |
 | **What changed since you were last here** | Come back to a document and see the edits made while you were away, as a redline of the changed paragraphs rather than a line diff, with who made them |
@@ -289,6 +289,7 @@ If Quire solves a problem you care about, starring the repository helps other pe
 | [SECURITY.md](./SECURITY.md) | Threat model and known limitations |
 | [RELEASING.md](./RELEASING.md) | How to build, verify and publish a release |
 | [CHANGELOG.md](./CHANGELOG.md) | What is in each version |
+| [docs/agent-limits.md](./docs/agent-limits.md) | How agent limits are checked, the test behind each rule, and what they do not protect against |
 | [docs/markdown-roundtrip.md](./docs/markdown-roundtrip.md) | Reproducible Quire and Google Docs Markdown fidelity comparison |
 | [tools/recorder](./tools/recorder) | Regenerates `docs/demo.gif` from the real app |
 

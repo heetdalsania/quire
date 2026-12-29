@@ -7,6 +7,11 @@
 
 ### Agents, comments and new documents
 
+**If you rely on agent limits, update.** Every published version, 0.1.0-beta.1 to 0.1.0-beta.6, has
+gaps that are fixed below: `append_document` could write to disk in a propose-only document,
+locked sections were partly open, budgets restarted with each connection, and a refused
+replacement could delete text. Read-only mode did hold. `SECURITY.md` has the details.
+
 - A refused MCP edit no longer deletes text. `edit_document` sent a replacement as a deletion and
   then an insertion, so when the insertion went over budget the original words were already gone.
   Edits, suggestions and answers to assignments now reach the host as one change, accepted or
@@ -24,15 +29,15 @@
   that is not a whole one means the default; either used to act as no limit.
 - A locked section covers all of it. It ended at the next heading of any level, and at a
   `# comment` in a code block, which left subsections and later paragraphs open to agents.
-- Agent budgets last until Quire restarts or a person resets them, per agent and per document. They were kept with the
-  connection, and a refused agent reconnects, so each refusal gave it a new budget.
+- Agent budgets last until Quire restarts or a person resets them, per agent and per document. They
+  were kept with the connection, and a refused agent reconnects, so each refusal gave it a new one.
 - `append_document` and `set_task` make a suggestion in a propose-only document, and `set_task` does
   so in a signed-off one, as `edit_document` does. `set_task` also finds the right line when
   suggestions sit above it.
 - An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a
-  propose-only or read-only document back to edit: the host did not check changes to the agent
-  policy. It now refuses any agent change that loosens the mode, a budget, the comment limit or
-  the locked sections. Agents can still tighten them.
+  propose-only document back to edit: the host did not check changes to the agent policy. It now
+  refuses any agent change that loosens the mode, a budget, the comment limit or the locked
+  sections. Agents can still tighten them.
 - Each agent may have 10 open comments on a document at a time, enforced by the host. Replies
   do not count, resolving one makes room, and **Agent leash > Open comments** changes the limit
   or removes it. MCP `set_agent_policy` takes `max_open_comments`.
