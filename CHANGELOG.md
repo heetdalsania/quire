@@ -19,6 +19,7 @@
 - Set both budgets, lock or unlock sections, see what each agent has used and reset it, under
   **Agent leash** in the Insight panel. Refusals pointed there, but only the mode and the comment
   limit could be changed.
+- A message such as "Budget saved." no longer takes clicks meant for the control it covers.
 - `POST /api/policy` refuses an unknown mode and an invalid budget with a 400. It stored any mode,
   and ignored budgets. A stored mode Quire does not know now means read-only, and a stored number
   that is not a whole one means the default; either used to act as no limit.

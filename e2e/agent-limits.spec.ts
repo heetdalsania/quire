@@ -62,6 +62,23 @@ test("a person sets a budget and a lock, and agents are held to them", async ({ 
   await expect.poll(() => readFile(join(root, "plan.md"), "utf8")).toBe(`${START.replace("Keep", "")}Ten chars.Ten chars.`);
 });
 
+test("a message does not take clicks meant for what it covers", async ({ page }) => {
+  await page.goto(`${base}/?doc=plan.md`);
+  await expect(page.locator(".status-text")).toHaveText("live");
+  await page.locator("#insight-btn").click();
+  await page.getByLabel("Characters to add").fill("12");
+  await page.getByLabel("Characters to add").press("Enter");
+  await expect(page.locator(".toast")).toContainText("Budget saved.");
+  const rules = page.getByRole("checkbox", { name: "Rules" });
+  const box = (await rules.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  // It covers this box by itself at some window sizes. Here it always does, wherever the panel is.
+  await page.locator(".toast").evaluate((el, at) => Object.assign(el.style, { animation: "none", left: `${at.x}px`, top: `${at.y}px`, bottom: "auto", transform: "translate(-50%, -50%)" }), { x, y });
+  await page.mouse.click(x, y);
+  await expect(page.locator(".toast")).toContainText("Section locked.");
+  await expect(rules).toBeChecked();
+});
+
 test("the limits work from the keyboard on a phone-sized screen", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 360, height: 640 });
   await page.goto(`${base}/?doc=plan.md`);

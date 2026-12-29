@@ -627,6 +627,8 @@ button.revert:hover { border-color: color-mix(in srgb, var(--remove) 50%, transp
   border: 1px solid var(--rule); border-left: 3px solid var(--accent);
   border-radius: var(--r-md); box-shadow: var(--shadow-md);
   padding: 10px 15px; font-size: 13px; z-index: 50;
+  /* It has no controls of its own, and must not swallow a click on what it covers. */
+  pointer-events: none;
   animation: rise 0.24s var(--ease);
 }
 .toast.bad { border-left-color: var(--remove); }
