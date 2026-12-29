@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import WebSocket from "ws";
 import * as Y from "yjs";
-import { ANY_AGENT, CommentStore, pendingSuggestions, spans, writePolicy, type AgentPolicy } from "@quire/bridge";
+import { acceptSuggestion, ANY_AGENT, CommentStore, pendingSuggestions, SignoffStore, spans, writePolicy, type AgentPolicy } from "@quire/bridge";
 import { QuireServer } from "@quire/server";
 import { createQuireMcpServer } from "../src/server.js";
 
@@ -86,5 +86,69 @@ describe("a refused change leaves nothing behind", () => {
     undo.undo();
     expect(await disk()).toBe(START);
     undo.destroy();
+  });
+});
+
+const task = { line: 5, task: "- [ ] ship it", done: true };
+const lockedTask = { line: 11, task: "- [ ] locked task", done: true };
+
+describe("propose mode", () => {
+  it.each([
+    ["edit_document", { old_text: "Intro.", new_text: "Changed." }, START.replace("Intro.", "Changed.")],
+    ["append_document", { text: "Appended.\n" }, `${START}Appended.\n`],
+    ["set_task", task, START.replace("[ ] ship", "[x] ship")],
+  ])("%s makes a suggestion, says so, and lands when accepted", async (tool, args, accepted) => {
+    policy({ mode: "propose" });
+    const reply = await call(tool, args);
+    const [suggestion] = pendingSuggestions(handle().text);
+    expect(reply).toEqual({ failed: false, text: `Agents can only propose changes to doc.md, so this went in as suggestion ${suggestion} for a person to accept. The file on disk is unchanged.` });
+    expect(await disk()).toBe(START);
+    acceptSuggestion(handle().text, suggestion!);
+    expect(await disk()).toBe(accepted);
+  });
+
+  it("does not stack a second change on a task that is waiting for review", async () => {
+    policy({ mode: "propose" });
+    await call("set_task", task);
+    expect(await call("set_task", { ...task, done: undefined, due: "2027-01-05" }))
+      .toEqual({ failed: true, text: "doc.md:5 already has a suggested change waiting for a person to review." });
+  });
+
+  it("finds a task by its line on disk when suggestions sit above it", async () => {
+    await call("edit_document", { old_text: "Intro.", new_text: "One.\n\nTwo.\n\nThree.", suggest: true });
+    expect((await call("set_task", task)).text).toBe("Updated doc.md:5: - [x] ship it");
+    expect(await disk()).toBe(START.replace("[ ] ship", "[x] ship"));
+  });
+
+  it("still lets an agent create a document", async () => {
+    policy({ mode: "propose" });
+    expect((await call("create_document", { path: "new.md", content: "# New\n" })).failed).toBe(false);
+    expect(await disk("new.md")).toBe("# New\n");
+  });
+});
+
+it("suggests a task change on a signed-off document", async () => {
+  new SignoffStore(handle().doc).approve(handle().text, { id: "u_heet", name: "Heet" });
+  expect((await call("set_task", task)).text).toMatch(/^doc\.md is signed off by Heet, so this went in as suggestion s_/);
+  expect(await disk()).toBe(START);
+});
+
+describe("locked sections", () => {
+  it.each([
+    ["edit_document", { old_text: "Do not touch.", new_text: "Touched." }],
+    ["edit_document", { old_text: "Do not touch.", new_text: "Touched.", suggest: true }],
+    ["append_document", { text: "Appended.\n" }],
+    ["set_task", lockedTask],
+  ])("%s is refused inside one", async (tool, args) => {
+    policy({ lockedSections: ["Locked"] });
+    expect(await call(tool, args)).toEqual({ failed: true, text: "\"Locked\" is locked against agent edits in this document." });
+    expect(await disk()).toBe(START);
+  });
+
+  it("does not stop work in the rest of the document", async () => {
+    policy({ lockedSections: ["Locked"] });
+    expect((await call("set_task", task)).failed).toBe(false);
+    expect((await call("append_document", { text: "# Next\n\nOpen.\n" })).failed).toBe(false);
+    expect(await disk()).toBe(`${START.replace("[ ] ship", "[x] ship")}# Next\n\nOpen.\n`);
   });
 });

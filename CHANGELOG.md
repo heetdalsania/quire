@@ -11,6 +11,14 @@
   then an insertion, so when the insertion went over budget the original words were already gone.
   Edits, suggestions and answers to assignments now reach the host as one change, accepted or
   refused whole.
+- The host now enforces propose mode and locked sections. Only MCP `edit_document` checked them, so
+  `append_document`, `set_task` and any other agent client could write to disk in a propose-only
+  document or inside a locked section. In propose mode an agent's direct edit is refused, and so is
+  accepting its own suggestion. In a locked section nothing an agent sends may change the text, the
+  heading or where the section ends. People are unaffected.
+- `append_document` and `set_task` make a suggestion in a propose-only document, and `set_task` does
+  so in a signed-off one, as `edit_document` does. `set_task` also finds the right line when
+  suggestions sit above it.
 - An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a
   propose-only or read-only document back to edit: the host did not check changes to the agent
   policy. It now refuses any agent change that loosens the mode, a budget, the comment limit or

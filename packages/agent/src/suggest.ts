@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentBudget, CommentStore, committedText, committedToFull, insertAttributed, isRangeLocked, proposeDelete, readPolicy, registerAuthor, registerRun, spans, type Author, type DocHandle } from "@quire/bridge";
+import { AgentBudget, changedLockedSection, CommentStore, committedText, committedToFull, insertAttributed, isRangeLocked, lockedMessage, proposeDelete, readPolicy, registerAuthor, registerRun, spans, type Author, type DocHandle } from "@quire/bridge";
 
 export interface ToolContext {
   handle: DocHandle;
@@ -29,8 +29,10 @@ export function suggestEdit(context: ToolContext, from: number, to: number, repl
   const fullFrom = committedToFull(handle.text, from);
   const fullTo = committedToFull(handle.text, to);
   const policy = readPolicy(handle.doc);
-  const locked = isRangeLocked(handle.text.toString(), policy.lockedSections, fullFrom, fullTo);
-  if (locked) throw new Error(`"${locked.heading}" is locked against agent edits in this document.`);
+  const full = handle.text.toString();
+  const locked = isRangeLocked(full, policy.lockedSections, fullFrom, fullTo)?.heading
+    ?? changedLockedSection(full, full.slice(0, fullTo) + replacement + full.slice(fullTo), policy.lockedSections);
+  if (locked) throw new Error(lockedMessage(locked));
   const existing = spans(handle.text);
   if (existing.some(span => span.suggestDelete && span.from < fullTo && span.to > fullFrom)) throw new Error("This range already has a pending deletion suggestion; wait for human review.");
   context.budget.update(policy);

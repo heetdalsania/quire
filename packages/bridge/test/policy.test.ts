@@ -5,11 +5,13 @@ import {
   type Author,
   DEFAULT_POLICY,
   allRuns,
+  changedLockedSection,
   insertAttributed,
   isRangeLocked,
   knownAuthors,
   lockedRanges,
   measureUpdate,
+  proposeDelete,
   readPolicy,
   registerAuthor,
   registerRun,
@@ -154,5 +156,45 @@ describe("provenance", () => {
   it("returns no origin for text written by hand", () => {
     const { doc: d, text } = doc("typed by a person");
     expect(runAt(d, text, 3)?.run).toBeNull();
+  });
+});
+
+describe("telling whether a locked section changed", () => {
+  const before = "# A\n\nOne.\n\n# Rules\n\nKeep.\n\n# B\n\nTwo.\n";
+  const changed = (after: string, locked = ["rules"]) => changedLockedSection(before, after, locked);
+
+  it("ignores changes elsewhere, including ones that move the section", () => {
+    expect(changed(before)).toBeNull();
+    expect(changed(before.replace("One.", "One, longer.").replace("Two.", ""))).toBeNull();
+    expect(changed(before.replace("Keep.", "Kept."), [])).toBeNull();
+    expect(changed(before.replace("Keep.", "Kept."), ["Missing"])).toBeNull();
+  });
+
+  it("notices its text, its heading and its end", () => {
+    for (const after of [
+      before.replace("Keep.", "Kept."), before.replace("# Rules", "# Rule"), before.replace("# Rules", "Rules"),
+      before.replace("# Rules\n\nKeep.\n\n", ""), before.replace("# B", "B"), before.replace("# B", "More.\n\n# B"), "",
+    ]) expect(changed(after)).toBe("Rules");
+  });
+
+  it("protects every section with the name, and allows another to be added", () => {
+    const twice = `${before}\n# Rules\n\nAgain.\n`;
+    expect(changedLockedSection(twice, twice.replace("Again.", "Changed."), ["Rules"])).toBe("Rules");
+    expect(changedLockedSection(twice, twice.replace("Keep.", "Changed."), ["Rules"])).toBe("Rules");
+    expect(changedLockedSection(before, twice, ["Rules"])).toBeNull();
+  });
+
+  it("compares marks as well as words in live text", () => {
+    const a = doc(before);
+    const b = new Y.Doc();
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a.doc));
+    const text = b.getText("content");
+    // Marks that come and go leave the text split up inside, which is not a change.
+    text.format(before.indexOf("Keep"), 2, { x: "1" });
+    text.format(before.indexOf("Keep"), 2, { x: null });
+    expect(changedLockedSection(a.text, text, ["Rules"])).toBeNull();
+    proposeDelete(text, before.indexOf("Keep"), before.indexOf("Keep") + 4, agent, "s1");
+    expect(text.toString()).toBe(before);
+    expect(changedLockedSection(a.text, text, ["Rules"])).toBe("Rules");
   });
 });
