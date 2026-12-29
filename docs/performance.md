@@ -17,8 +17,8 @@ commit, Node version and machine in `benchmark-results/`. The browser times need
 ## Results
 
 2026-12-28, the code this page was added with, Node 24.14.1, Apple M5 with 10 cores and 16 GB,
-macOS 26. Two runs, one after the other, shown as **first / second**. Times are in milliseconds, and each is the median unless
-it says otherwise.
+macOS 26. Two runs, one after the other, shown as **first / second**. Times are in milliseconds, and
+each is the median unless it says otherwise.
 
 ### One person's edit, until another client has it
 
