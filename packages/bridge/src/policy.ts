@@ -55,19 +55,34 @@ export const DEFAULT_POLICY: AgentPolicy = {
   maxOpenComments: 10,
 };
 
+const STRICTNESS: Record<AgentMode, number> = { edit: 0, propose: 1, "read-only": 2 };
+
+export const isAgentMode = (value: unknown): value is AgentMode => typeof value === "string" && Object.hasOwn(STRICTNESS, value);
+
+/**
+ * The document's policy, with anything unusable replaced by something safe.
+ *
+ * Any client can write this map, and a value that is not understood must not count as
+ * permission: compared with a budget, a word or NaN would never be exceeded. A mode nobody
+ * knows is read-only, and a number that is not a whole one is the default.
+ */
 export function readPolicy(doc: Y.Doc): AgentPolicy {
   const stored = doc.getMap<unknown>(POLICY_KEY);
-  if (stored.size === 0) return { ...DEFAULT_POLICY };
+  const count = (key: "maxInserts" | "maxDeletes" | "maxOpenComments"): number => {
+    const value = stored.get(key);
+    return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : DEFAULT_POLICY[key];
+  };
+  const mode = stored.get("mode") ?? DEFAULT_POLICY.mode;
+  const locked = stored.get("lockedSections");
   return {
-    mode: (stored.get("mode") as AgentMode) ?? DEFAULT_POLICY.mode,
-    maxInserts: (stored.get("maxInserts") as number) ?? DEFAULT_POLICY.maxInserts,
-    maxDeletes: (stored.get("maxDeletes") as number) ?? DEFAULT_POLICY.maxDeletes,
-    lockedSections: (stored.get("lockedSections") as string[]) ?? [],
-    maxOpenComments: (stored.get("maxOpenComments") as number) ?? DEFAULT_POLICY.maxOpenComments,
+    mode: isAgentMode(mode) ? mode : "read-only",
+    maxInserts: count("maxInserts"),
+    maxDeletes: count("maxDeletes"),
+    lockedSections: Array.isArray(locked) ? locked.filter((s): s is string => typeof s === "string") : [],
+    maxOpenComments: count("maxOpenComments"),
   };
 }
 
-const STRICTNESS: Record<AgentMode, number> = { edit: 0, propose: 1, "read-only": 2 };
 /** 0 means no limit, so it is the loosest value rather than the tightest. */
 const limitOf = (n: number): number => (n > 0 ? n : Number.POSITIVE_INFINITY);
 
@@ -199,13 +214,13 @@ export class AgentBudget {
     if (this.deleted + shape.deleted > this.policy.maxDeletes) {
       return {
         allowed: false,
-        reason: `Deletion budget exhausted (${this.policy.maxDeletes} characters). A human needs to review before more is removed.`,
+        reason: `Deletion budget exhausted (${this.policy.maxDeletes} characters). A person can raise or reset it in the Insight panel.`,
       };
     }
     if (this.inserted + shape.inserted > this.policy.maxInserts) {
       return {
         allowed: false,
-        reason: `Insertion budget exhausted (${this.policy.maxInserts} characters).`,
+        reason: `Insertion budget exhausted (${this.policy.maxInserts} characters). A person can raise or reset it in the Insight panel.`,
       };
     }
     this.inserted += shape.inserted;
@@ -266,7 +281,7 @@ export function sections(markdown: string): Section[] {
 }
 
 /** Headings are matched on their words, not on case, emphasis or closing marks. */
-const headingName = (heading: string): string =>
+export const headingName = (heading: string): string =>
   heading.replace(/[ \t]+#+[ \t]*$/, "").replace(/[*_`]/g, "").trim().toLowerCase();
 
 /**

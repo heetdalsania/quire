@@ -30,6 +30,8 @@ import {
 } from "./export.js";
 import { applyLayout, getLayout, loadLayout, togglePanel, wireResizer } from "./layout.js";
 import { fileTree, matchingFiles, type FileNode } from "./files.js";
+import type { AgentPolicy } from "@quire/bridge/policy";
+import { agentLimits, type AgentUsage } from "./agent-limits.js";
 import { closeMenu, heading, hint, menuItem, openMenu, row, segmented, slider } from "./menus.js";
 import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
@@ -1341,39 +1343,45 @@ insightBtn.onclick = () => {
 
     void (async () => {
       try {
-        const { summary, policy } = await api<{
-          summary: ProvenanceSummary;
-          policy: { mode: string; maxInserts: number; maxDeletes: number; lockedSections: string[]; maxOpenComments: number };
-        }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
+        const { summary, policy, usage } = await api<{ summary: ProvenanceSummary; policy: AgentPolicy; usage: AgentUsage[] }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
         slot.replaceChildren();
         renderProvenance(slot, summary);
 
         panel.append(document.createElement("hr"), heading("Agent leash"));
-        panel.append(row("Agents may", segmented(
+        const path = current;
+        const setPolicy = (params: Record<string, string>) =>
+          ask<{ policy: AgentPolicy; usage: AgentUsage[] }>(`/api/policy?${new URLSearchParams({ doc: path ?? "", ...params })}`, {});
+        const failed = (error: Error) => toast(error.message, true);
+        // Only the owner may change these, so a guest is told what they are instead.
+        if (activeShareToken) panel.append(hint(`${t("Agents may")}: ${policy.mode}`));
+        else panel.append(row("Agents may", segmented(
           [
             { value: "edit" as const, label: "Edit" },
             { value: "propose" as const, label: "Propose" },
             { value: "read-only" as const, label: "Read" },
           ],
-          policy.mode as "edit",
+          policy.mode,
           (mode) => {
-            void api(`/api/policy?doc=${encodeURIComponent(current ?? "")}&mode=${mode}`, { method: "POST" })
-              .then(() => toast(`Agents may now ${mode === "read-only" ? "only read" : mode} this document.`));
+            void setPolicy({ mode })
+              .then(() => toast(`Agents may now ${mode === "read-only" ? "only read" : mode} this document.`), failed);
           },
         )));
         const limits = [3, 10, 25, 0];
         const currentLimit = limits.includes(policy.maxOpenComments) ? policy.maxOpenComments : 10;
-        panel.append(row("Open comments", segmented(
+        if (!activeShareToken) panel.append(row("Open comments", segmented(
           limits.map((n) => ({ value: String(n) as string, label: n ? String(n) : "Any" })),
           String(currentLimit),
           (value) => {
-            void api(`/api/policy?doc=${encodeURIComponent(current ?? "")}&comments=${value}`, { method: "POST" })
-              .then(() => toast(value === "0" ? "Agents may leave any number of comments here." : `Each agent may have ${value} open comments here at a time.`));
+            void setPolicy({ comments: value })
+              .then(() => toast(value === "0" ? "Agents may leave any number of comments here." : `Each agent may have ${value} open comments here at a time.`), failed);
           },
         )));
-        panel.append(hint(
-          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent until Quire restarts, and ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}. Agents can tighten these, never relax them.`,
-        ));
+        if (activeShareToken) {
+          panel.append(hint(`${policy.maxInserts} characters added and ${policy.maxDeletes} deleted per agent, ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}, locked sections: ${policy.lockedSections.join(", ") || "none"}.`));
+        } else {
+          panel.append(agentLimits({ markdown: ytext?.toString() ?? "", policy, usage, change: setPolicy, report: toast }));
+        }
+        panel.append(hint(t("The host enforces these limits. Each agent has its own budget here, until Quire restarts or you reset it. Agents can tighten limits, never relax them.")));
 
         panel.append(document.createElement("hr"));
         if (historyEnabled) {

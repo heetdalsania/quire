@@ -42,6 +42,15 @@ const chinese: Record<string, string> = {
   "No matching documents.": "没有匹配的文档。", "No Markdown files.": "没有 Markdown 文件。",
   "Nothing awaiting review.": "暂无待审核的修改。", "No comments yet.": "暂无评论。",
   "proposes": "提出修改", "Revert edits": "撤销修改", "Theme": "主题", "Reading": "阅读",
+  "Agents may": "智能体可以", "Characters to add": "可添加字符数", "Characters to delete": "可删除字符数",
+  "Enter a whole number from 0 to 1,000,000.": "请输入 0 到 1,000,000 之间的整数。", "Budget saved.": "额度已保存。",
+  "Used so far": "已用额度", "Reset what agents have used": "重置智能体已用额度",
+  "Every agent has a full budget again.": "所有智能体的额度已恢复。", "Agents that gave no name": "未提供名称的智能体",
+  "added": "已添加", "deleted": "已删除", "No agent has used any of its budget.": "尚无智能体使用额度。",
+  "Sections agents may not change": "智能体不可修改的章节", "Locked with": "随以下章节锁定：",
+  "Section locked.": "章节已锁定。", "Section unlocked.": "章节已解锁。", "not in this document": "不在此文档中",
+  "This document has no headings to lock.": "此文档没有可锁定的标题。",
+  "The host enforces these limits. Each agent has its own budget here, until Quire restarts or you reset it. Agents can tighten limits, never relax them.": "这些限制由主机强制执行。每个智能体在此文档中有独立额度，直到 Quire 重启或你将其重置。智能体只能收紧限制，不能放宽。",
   "Prose": "正文", "Editor": "编辑器", "Size": "字号", "Leading": "行高", "Width": "行宽",
 };
 

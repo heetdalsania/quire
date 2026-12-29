@@ -14,6 +14,8 @@ import {
   knownAuthors,
   replayFrameText,
   BudgetLedger,
+  headingName,
+  isAgentMode,
   type DocHandle,
   readPolicy,
   registerAuthor,
@@ -312,6 +314,15 @@ export class QuireServer {
     let ledger = this.ledgers.get(handle);
     if (!ledger) this.ledgers.set(handle, ledger = new BudgetLedger());
     return ledger;
+  }
+
+  /** What agents have used of their budgets, by the name each registered in the document. */
+  private agentUsage(path: string): Array<{ name: string | null; inserted: number; deleted: number }> {
+    const authors = knownAuthors(this.vault.getDoc(path).doc);
+    return this.budgets(path).spent().map(({ agentId, inserted, deleted }) => {
+      const name: unknown = agentId === null ? null : authors[agentId]?.name;
+      return { name: agentId === null ? null : typeof name === "string" && name.trim() ? name.slice(0, 80) : agentId, inserted, deleted };
+    });
   }
 
   private room(path: string): Room {
@@ -1190,6 +1201,7 @@ export class QuireServer {
       json({
         summary: summarise(handle.doc, handle.text, authors as never),
         policy: readPolicy(handle.doc),
+        usage: this.agentUsage(path),
       });
       return;
     }
@@ -1198,18 +1210,37 @@ export class QuireServer {
       if (!ownerOnly()) return;
       const path = url.searchParams.get("doc") ?? "";
       if (!isSafeDocPath(path)) return json({ error: "Unsafe path" }, 400);
+      if (!this.vault.list().includes(path)) return json({ error: "Document not found" }, 404);
       const handle = this.vault.getDoc(path);
-      const mode = url.searchParams.get("mode");
-      const locked = url.searchParams.get("locked");
-      const comments = url.searchParams.get("comments");
+      const asked = (name: string): string | null => url.searchParams.get(name);
+      const mode = asked("mode");
+      const locked = asked("locked");
+      const comments = asked("comments");
+      if (mode !== null && !isAgentMode(mode)) return json({ error: "mode must be edit, propose or read-only" }, 400);
       if (comments !== null && !/^\d{1,4}$/.test(comments)) return json({ error: "comments must be a whole number; 0 means no limit" }, 400);
-      json({
-        policy: writePolicy(handle.doc, {
-          ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
-          ...(mode ? { mode: mode as "edit" | "propose" | "read-only" } : {}),
-          ...(locked !== null ? { lockedSections: locked ? locked.split("|") : [] } : {}),
-        }),
+      const budgets: { maxInserts?: number; maxDeletes?: number } = {};
+      for (const [name, key] of [["inserts", "maxInserts"], ["deletes", "maxDeletes"]] as const) {
+        const value = asked(name);
+        if (value === null) continue;
+        if (!/^\d{1,7}$/.test(value) || Number(value) > 1_000_000) return json({ error: `${name} must be a whole number from 0 to 1000000` }, 400);
+        budgets[key] = Number(value);
+      }
+      // One heading at a time, so two people changing locks do not undo each other. A heading
+      // may contain the | that separates the older parameter's list.
+      let sections = locked === null ? readPolicy(handle.doc).lockedSections : locked ? locked.split("|") : [];
+      const [lock, unlock] = [asked("lock"), asked("unlock")];
+      if (lock !== null && !headingName(lock)) return json({ error: "lock must be a heading" }, 400);
+      if (unlock !== null) sections = sections.filter((s) => headingName(s) !== headingName(unlock));
+      if (lock !== null && !sections.some((s) => headingName(s) === headingName(lock))) sections = [...sections, lock];
+      if (sections.length > 200 || sections.some((s) => s.length > 500)) return json({ error: "Too many locked sections, or a heading that is too long" }, 400);
+      const policy = writePolicy(handle.doc, {
+        ...budgets,
+        ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
+        ...(mode !== null ? { mode } : {}),
+        lockedSections: sections,
       });
+      if (asked("reset") === "1") this.budgets(path).reset();
+      json({ policy, usage: this.agentUsage(path) });
       return;
     }
 

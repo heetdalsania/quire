@@ -24,6 +24,12 @@ export function openMenu(anchor: HTMLElement, build: (panel: HTMLElement) => voi
   document.body.append(panel);
   open = panel;
 
+  // Opened from the keyboard, the next Tab should reach its controls, not the rest of the page.
+  if (anchor.matches(":focus-visible")) {
+    panel.tabIndex = -1;
+    panel.focus({ preventScroll: true });
+  }
+
   // Anchor to the button, then pull back inside the viewport if it would overflow.
   const rect = anchor.getBoundingClientRect();
   panel.style.top = `${rect.bottom + 8}px`;
@@ -37,7 +43,9 @@ export function openMenu(anchor: HTMLElement, build: (panel: HTMLElement) => voi
   };
   setTimeout(() => document.addEventListener("mousedown", dismiss), 0);
   panel.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeMenu();
+    if (e.key !== "Escape") return;
+    closeMenu();
+    anchor.focus();
   });
 }
 
