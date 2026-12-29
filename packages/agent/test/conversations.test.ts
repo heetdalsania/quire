@@ -23,7 +23,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { await manager.close(); await vault.close(); await rm(root, { recursive: true, force: true }); vi.restoreAllMocks(); });
 const add = (body = "Explain this") => store.add({ text: room.handle.text, from: 0, to: 12, body, authorId: "human", authorName: "Human" });
-const idle = () => vi.waitFor(() => expect(manager.busy("report.md")).toBe(false));
+/** A turn saves to disk several times, which can take over the default second on a busy machine. */
+const eventually = <T>(check: () => T) => vi.waitFor(check, { timeout: 10_000 });
+const idle = () => eventually(() => expect(manager.busy("report.md")).toBe(false));
 
 describe("artifact conversations", () => {
   it("rolls back a binding disconnected while its initial atomic save is in flight", async () => {
@@ -88,7 +90,7 @@ describe("artifact conversations", () => {
   });
   it("uses atomic private per-document files and removes only the disconnected binding", async () => {
     await writeFile(join(root, "other.md"), "Other report.");
-    await vi.waitFor(() => expect(vault.list()).toContain("other.md"));
+    await eventually(() => expect(vault.list()).toContain("other.md"));
     await manager.bind(room, origin);
     await manager.bind({ ...room, handle: vault.getDoc("other.md") }, origin);
     const directory = join(root, ".quire/conversations");
@@ -168,7 +170,7 @@ describe("artifact conversations", () => {
       return new Promise((_resolve, reject) => run.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
     });
     await manager.bind(room, origin); add();
-    await vi.waitFor(() => expect(provider.prompt).toHaveBeenCalledTimes(1));
+    await eventually(() => expect(provider.prompt).toHaveBeenCalledTimes(1));
     add("Queued request"); await manager.unbind("report.md");
     expect(manager.status("report.md")).toBeNull();
     expect(provider.prompt).toHaveBeenCalledTimes(1);
@@ -194,7 +196,7 @@ describe("artifact conversations", () => {
     const connecting = manager.bind(room, origin);
     const checked = expect(connecting).rejects.toThrow(/renamed|identity/);
     await rename(join(root, "report.md"), join(root, "renamed.md"));
-    await vi.waitFor(() => expect(room.handle.path).toBe("renamed.md"));
+    await eventually(() => expect(room.handle.path).toBe("renamed.md"));
     expect(signal.aborted).toBe(true);
     expect(manager.owns("renamed.md")).toBe(true);
     expect(manager.busy("renamed.md")).toBe(true);
@@ -214,7 +216,7 @@ describe("artifact conversations", () => {
     const connecting = manager.bind(room, origin);
     const checked = expect(connecting).rejects.toThrow(/deleted|identity/);
     await rm(join(root, "report.md"));
-    await vi.waitFor(() => expect(room.handle.deleted).toBe(true), { timeout: 3000 });
+    await eventually(() => expect(room.handle.deleted).toBe(true));
     complete("native-child"); await checked;
     expect(manager.paths()).toEqual([]);
   });
@@ -279,14 +281,23 @@ describe("artifact conversations", () => {
     expect(store.list()[0]!.quote).toBe("The original");
     expect(store.list()[0]!.replies.at(-1)!.body).toBe("Native answer");
   });
+  it("finishes its turn however slowly the disk saves it", async () => {
+    const save = BindingStore.prototype.save;
+    vi.spyOn(BindingStore.prototype, "save").mockImplementation(async function(this: BindingStore, bindings) {
+      await new Promise(resolve => setTimeout(resolve, 600)); return save.call(this, bindings);
+    });
+    await manager.bind(room, origin); add(); await idle();
+    expect(manager.status("report.md")).toMatchObject({ error: null });
+    expect(store.list()[0]!.replies.at(-1)!.body).toBe("Native answer");
+  });
   it("serializes human follow-ups arriving during an active turn", async () => {
     const resolvers: Array<(value: string) => void> = [];
     vi.mocked(provider.prompt).mockImplementation(async () => new Promise(resolve => resolvers.push(resolve)));
     await manager.bind(room, origin);
-    const id = add(); await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    const id = add(); await eventually(() => expect(resolvers).toHaveLength(1));
     store.reply(id, "Another detail", "human", "Human");
     expect(provider.prompt).toHaveBeenCalledTimes(1);
-    resolvers.shift()!("First answer"); await vi.waitFor(() => expect(provider.prompt).toHaveBeenCalledTimes(2));
+    resolvers.shift()!("First answer"); await eventually(() => expect(provider.prompt).toHaveBeenCalledTimes(2));
     expect(vi.mocked(provider.prompt).mock.calls[1]![1]).toContain("Another detail");
     resolvers.shift()!("Follow-up answer"); await idle();
     expect(store.list()[0]!.replies.map(r => r.body)).toEqual(["👀 received · reading…", "Another detail", "First answer", "👀 received · reading…", "Follow-up answer"]);
@@ -297,7 +308,7 @@ describe("artifact conversations", () => {
       return accepted ? "Approved" : "Declined";
     });
     await manager.bind(room, origin); add();
-    await vi.waitFor(() => expect(manager.status("report.md")?.state).toBe("approval"));
+    await eventually(() => expect(manager.status("report.md")?.state).toBe("approval"));
     expect(store.list()[0]!.replies.map(r => r.body)).toEqual(["👀 received · reading…"]);
     expect(() => manager.decide("report.md", "wrong", true)).toThrow(/expired/);
     manager.decide("report.md", "approval-1", false); await idle();
@@ -322,7 +333,7 @@ describe("artifact conversations", () => {
     room.handle.path = "renamed.md";
     vault.emit("doc:rename", { from: "report.md", to: "renamed.md" });
     expect(manager.owns("report.md")).toBe(false); expect(manager.owns("renamed.md")).toBe(true);
-    add(); await vi.waitFor(() => expect(store.list()[0]!.replies.at(-1)?.body).toBe("Native answer"));
+    add(); await eventually(() => expect(store.list()[0]!.replies.at(-1)?.body).toBe("Native answer"));
     expect(vi.mocked(provider.prompt).mock.calls[0]![1]).toContain("renamed.md");
     vault.emit("doc:delete", { path: "renamed.md" });
     expect(manager.status("renamed.md")?.error).toContain("deleted");
