@@ -16,6 +16,8 @@
   document or inside a locked section. In propose mode an agent's direct edit is refused, and so is
   accepting its own suggestion. In a locked section nothing an agent sends may change the text, the
   heading or where the section ends. People are unaffected.
+- Agent budgets last until Quire restarts, per agent and per document. They were kept with the
+  connection, and a refused agent reconnects, so each refusal gave it a new budget.
 - `append_document` and `set_task` make a suggestion in a propose-only document, and `set_task` does
   so in a signed-off one, as `edit_document` does. `set_task` also finds the right line when
   suggestions sit above it.

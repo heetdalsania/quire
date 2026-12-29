@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import WebSocket from "ws";
@@ -27,10 +27,11 @@ afterEach(async () => {
 });
 
 /** A raw connection, so nothing but the host stands between it and the document. */
-async function connect(agent: boolean) {
-  const doc = new Y.Doc();
-  const url = new URL(`ws://127.0.0.1:${server.port}/sync?doc=plan.md`);
+async function connect(agent: boolean, options: { id?: string; path?: string; doc?: Y.Doc } = {}) {
+  const doc = options.doc ?? new Y.Doc();
+  const url = new URL(`ws://127.0.0.1:${server.port}/sync?doc=${options.path ?? "plan.md"}`);
   if (agent) url.searchParams.set("kind", "agent");
+  if (options.id !== undefined) url.searchParams.set("agent", options.id);
   const ws = new WebSocket(url.toString(), { headers: { Origin: `http://127.0.0.1:${server.port}` } });
   const notices: string[] = [];
   await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
@@ -231,4 +232,62 @@ it("refuses an edit it cannot read", async () => {
   writePolicy(host().doc, { mode: "propose" });
   expect(await asAgent((a) => a.send(new Uint8Array([9, 9, 9, 9, 9])))).toHaveLength(1);
   expect(committedText(host().text)).toBe(TEXT);
+});
+
+describe("budgets", () => {
+  const spentOut = "Insertion budget exhausted (10 characters).";
+  /** Connect, type some text, leave, and report whether the host took it. */
+  async function type(words: string, id?: string, path = "plan.md"): Promise<boolean> {
+    const agent = await connect(true, { path, ...(id === undefined ? {} : { id }) });
+    insertAttributed(agent.text, 0, words, claude);
+    await sleep(200);
+    agent.close();
+    if (agent.notices.length) expect(agent.notices).toEqual([spentOut]);
+    return agent.notices.length === 0;
+  }
+  beforeEach(() => { writePolicy(host().doc, { maxInserts: 10 }); });
+
+  it("are not renewed by reconnecting", async () => {
+    expect(await type("12345678", "agent-a")).toBe(true);
+    expect(await type("abcdefgh", "agent-a")).toBe(false);
+    expect(await type("ABCDEFGH", "agent-a")).toBe(false);
+    // An empty room is released after a while, and the budget must not go with it.
+    server.rooms.get("plan.md")!.destroy();
+    server.rooms.delete("plan.md");
+    expect(await type("ABCDEFGH", "agent-a")).toBe(false);
+    // What was refused is not charged, so the rest of the budget is still there.
+    expect(await type("12", "agent-a")).toBe(true);
+  });
+
+  it("belong to one agent on one document", async () => {
+    await writeFile(join(dir, "other.md"), "# Other\n");
+    await expect.poll(() => server.vault.list()).toContain("other.md");
+    writePolicy(server.vault.getDoc("other.md").doc, { maxInserts: 10 });
+    expect(await type("12345678", "agent-a")).toBe(true);
+    expect(await type("12345678", "agent-b")).toBe(true);
+    expect(await type("12345678", "agent-a", "other.md")).toBe(true);
+    expect(await type("12345678", "agent-a", "other.md")).toBe(false);
+  });
+
+  it("are shared by agents that do not say who they are", async () => {
+    expect(await type("12345678")).toBe(true);
+    expect(await type("12345678", "")).toBe(false);
+    expect(await type("12345678", "x".repeat(200))).toBe(false);
+  });
+
+  it("do not charge a returning client again for deletions it already made", async () => {
+    writePolicy(host().doc, { maxDeletes: 10 });
+    const first = await connect(true, { id: "agent-a" });
+    first.text.delete(0, 7);
+    await sleep(200);
+    first.close();
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(first.doc));
+    const second = await connect(true, { id: "agent-a", doc });
+    second.text.delete(0, 3);
+    await sleep(200);
+    expect(second.notices).toEqual([]);
+    expect(host().getContent()).toBe(TEXT.slice(10));
+    second.close();
+  });
 });

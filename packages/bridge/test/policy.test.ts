@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import {
   AgentBudget,
   type Author,
+  BudgetLedger,
   DEFAULT_POLICY,
   allRuns,
   changedLockedSection,
@@ -196,5 +197,42 @@ describe("telling whether a locked section changed", () => {
     proposeDelete(text, before.indexOf("Keep"), before.indexOf("Keep") + 4, agent, "s1");
     expect(text.toString()).toBe(before);
     expect(changedLockedSection(a.text, text, ["Rules"])).toBe("Rules");
+  });
+});
+
+describe("what agents have spent on a document", () => {
+  it("remembers a limited number, without ever renewing one that is over", () => {
+    const ledger = new BudgetLedger();
+    ledger.budgetFor("agent-0").admit({ inserted: 5, deleted: 0 });
+    for (let i = 1; i < 500; i++) ledger.budgetFor(`agent-${i}`);
+    expect(ledger.budgetFor("agent-0").spent.inserted).toBe(5);
+    expect(ledger.budgetFor("agent-498")).toBe(ledger.budgetFor("agent-499"));
+    expect(ledger.budgetFor("agent-499")).toBe(ledger.budgetFor(null));
+  });
+
+  it("lists what was used, and starts everyone again when reset", () => {
+    const ledger = new BudgetLedger();
+    const held = ledger.budgetFor("a");
+    held.admit({ inserted: 3, deleted: 1 });
+    ledger.budgetFor("b");
+    ledger.budgetFor("line\nbreak").admit({ inserted: 2, deleted: 0 });
+    expect(ledger.spent()).toEqual([{ agentId: "a", inserted: 3, deleted: 1 }, { agentId: null, inserted: 2, deleted: 0 }]);
+    ledger.reset();
+    expect(ledger.spent()).toEqual([]);
+    // A connection that was open all along is using the same budget.
+    expect(ledger.budgetFor("a")).toBe(held);
+  });
+
+  it("measures only what is new to the document", () => {
+    const { doc: d, text } = doc("Hello world");
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(d));
+    other.getText("content").delete(0, 6);
+    other.getText("content").insert(0, "Dear ");
+    const everything = Y.encodeStateAsUpdate(other);
+    expect(measureUpdate(everything, d)).toEqual({ inserted: 5, deleted: 6 });
+    Y.applyUpdate(d, everything);
+    expect(text.toString()).toBe("Dear world");
+    expect(measureUpdate(everything, d)).toEqual({ inserted: 0, deleted: 0 });
   });
 });

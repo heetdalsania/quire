@@ -25,9 +25,9 @@ export type AgentMode =
 
 export interface AgentPolicy {
   mode: AgentMode;
-  /** Characters an agent may insert in one session. */
+  /** Characters one agent may insert before a person has to step in. See BudgetLedger. */
   maxInserts: number;
-  /** Characters an agent may delete in one session. */
+  /** Characters one agent may delete before a person has to step in. */
   maxDeletes: number;
   /**
    * Headings whose sections agents must not touch, matched on heading text.
@@ -111,25 +111,30 @@ export interface UpdateShape {
  * from the delete set, which records ranges of clocks rather than characters -- close
  * enough to a character count for budgeting, and it errs high, which is the safe
  * direction for a limit.
+ *
+ * Given the document, only what is new to it counts. A client that reconnects resends every
+ * deletion it knows of, and paying for those again would use up a budget by reconnecting.
  */
-export function measureUpdate(update: Uint8Array): UpdateShape {
+export function measureUpdate(update: Uint8Array, doc?: Y.Doc): UpdateShape {
   let inserted = 0;
   let deleted = 0;
   try {
     const decoded = Y.decodeUpdate(update);
     for (const struct of decoded.structs) {
       const content = (struct as { content?: { str?: string; getLength?: () => number } }).content;
-      if (typeof content?.str === "string") inserted += content.str.length;
+      if (typeof content?.str !== "string") continue;
+      const known = doc ? Y.getState(doc.store, struct.id.client) - struct.id.clock : 0;
+      inserted += Math.max(0, content.str.length - Math.max(0, known));
     }
     // ds.clients is a Map keyed by client id, not a plain object -- Object.values on it
     // silently yields nothing, which reads as "no deletions" and disables the budget.
     const clients = decoded.ds.clients as unknown as
-      | Map<number, Array<{ len: number }>>
-      | Record<string, Array<{ len: number }>>;
-    const buckets =
-      clients instanceof Map ? [...clients.values()] : Object.values(clients ?? {});
-    for (const ranges of buckets) {
-      for (const range of ranges) deleted += range.len;
+      | Map<number, Array<{ clock: number; len: number }>>
+      | Record<string, Array<{ clock: number; len: number }>>;
+    const buckets: Array<[number, Array<{ clock: number; len: number }>]> =
+      clients instanceof Map ? [...clients.entries()] : Object.entries(clients ?? {}).map(([k, v]) => [Number(k), v]);
+    for (const [client, ranges] of buckets) {
+      for (const range of ranges) deleted += doc ? notYetDeleted(doc, client, range) : range.len;
     }
   } catch {
     // Undecodable updates are rejected elsewhere; report nothing rather than guessing.
@@ -137,7 +142,21 @@ export function measureUpdate(update: Uint8Array): UpdateShape {
   return { inserted, deleted };
 }
 
-/** Running totals for one agent connection. */
+/** How much of a range of clocks the document still has, counting what it has never seen. */
+function notYetDeleted(doc: Y.Doc, client: number, range: { clock: number; len: number }): number {
+  const end = range.clock + range.len;
+  let live = 0;
+  for (let clock = range.clock; clock < end; ) {
+    const found = structAt(doc, client, clock);
+    if (!found) return live + end - clock;
+    const next = Math.min(end, found.id.clock + Math.max(1, found.length));
+    if (!found.deleted) live += next - clock;
+    clock = next;
+  }
+  return live;
+}
+
+/** Running totals for one agent on one document. */
 export class AgentBudget {
   private inserted = 0;
   private deleted = 0;
@@ -146,6 +165,12 @@ export class AgentBudget {
 
   update(policy: AgentPolicy): void {
     this.policy = policy;
+  }
+
+  /** Start again from nothing spent. Only ever on a person's say-so. */
+  reset(): void {
+    this.inserted = 0;
+    this.deleted = 0;
   }
 
   get spent(): UpdateShape {
@@ -184,6 +209,45 @@ export class AgentBudget {
     this.inserted += shape.inserted;
     this.deleted += shape.deleted;
     return { allowed: true };
+  }
+}
+
+/** Agents remembered per document, and the longest id one may give itself. */
+const MAX_AGENTS = 200;
+const MAX_AGENT_ID = 128;
+
+/**
+ * What each agent has spent on one document, for as long as the host runs.
+ *
+ * A budget kept with the connection starts again whenever the agent reconnects, and a refused
+ * agent has to reconnect, so it never really ran out. This outlives connections instead.
+ *
+ * Nothing is ever forgotten to make room, since that would hand an agent over its limit a new
+ * budget. Agents past the limit share one, as do those that do not say who they are.
+ */
+export class BudgetLedger {
+  private readonly agents = new Map<string, AgentBudget>();
+  private readonly shared = new AgentBudget(DEFAULT_POLICY);
+
+  budgetFor(agentId: string | null | undefined): AgentBudget {
+    if (!agentId?.trim() || agentId.length > MAX_AGENT_ID || /[\x00-\x1f\x7f]/.test(agentId)) return this.shared;
+    const known = this.agents.get(agentId);
+    if (known) return known;
+    if (this.agents.size >= MAX_AGENTS) return this.shared;
+    const budget = new AgentBudget(DEFAULT_POLICY);
+    this.agents.set(agentId, budget);
+    return budget;
+  }
+
+  /** What has been used so far. The shared budget has no agent id. */
+  spent(): Array<UpdateShape & { agentId: string | null }> {
+    const all: Array<[string | null, AgentBudget]> = [...this.agents, [null, this.shared]];
+    return all.map(([agentId, budget]) => ({ agentId, ...budget.spent })).filter((s) => s.inserted > 0 || s.deleted > 0);
+  }
+
+  /** Give every agent a new budget. Emptied in place, because open connections hold them. */
+  reset(): void {
+    for (const budget of [...this.agents.values(), this.shared]) budget.reset();
   }
 }
 
@@ -392,6 +456,7 @@ export const UNKNOWN_TARGET = "?";
 interface StructLike {
   id: { client: number; clock: number };
   length: number;
+  deleted?: boolean;
   parent?: unknown;
   origin?: { client: number; clock: number } | null;
   rightOrigin?: { client: number; clock: number } | null;

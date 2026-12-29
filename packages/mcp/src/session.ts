@@ -102,6 +102,8 @@ export class AgentSession {
     // rather than sniffed because an agent that hides is a worse failure than one that
     // is trusted to say so and then constrained by the server regardless.
     url.searchParams.set("kind", "agent");
+    // Budgets belong to the agent, so the host has to know it is the same one coming back.
+    url.searchParams.set("agent", this.author.id);
     if (create) url.searchParams.set("create", "1");
     if (this.shareToken) url.searchParams.set("share", this.shareToken);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

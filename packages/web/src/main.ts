@@ -1372,7 +1372,7 @@ insightBtn.onclick = () => {
           },
         )));
         panel.append(hint(
-          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent session, and ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}. Agents can tighten these, never relax them.`,
+          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent until Quire restarts, and ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}. Agents can tighten these, never relax them.`,
         ));
 
         panel.append(document.createElement("hr"));

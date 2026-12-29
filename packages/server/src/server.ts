@@ -13,6 +13,8 @@ import {
   insertAttributed,
   knownAuthors,
   replayFrameText,
+  BudgetLedger,
+  type DocHandle,
   readPolicy,
   registerAuthor,
   summarise,
@@ -108,6 +110,7 @@ export class QuireServer {
   /** A ceiling so a misbehaving client cannot open streams until the server runs out. */
   private static readonly MAX_EVENT_STREAMS = 64;
   private roomSweep: NodeJS.Timeout | null = null;
+  private readonly ledgers = new WeakMap<DocHandle, BudgetLedger>();
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
@@ -303,6 +306,14 @@ export class QuireServer {
     return Math.max(0, this.vault.getDoc(path).text.toString().search(/^## Iteration log[ \t]*$/m));
   }
 
+  /** Kept by document, not by room: rooms come and go with their connections. */
+  private budgets(path: string): BudgetLedger {
+    const handle = this.vault.getDoc(path);
+    let ledger = this.ledgers.get(handle);
+    if (!ledger) this.ledgers.set(handle, ledger = new BudgetLedger());
+    return ledger;
+  }
+
   private room(path: string): Room {
     let room = this.rooms.get(path);
     if (!room) {
@@ -317,6 +328,7 @@ export class QuireServer {
           names.add(name);
           this.pendingAgentEdits.set(editedPath, names);
         },
+        this.budgets(path),
       );
       const opened = room;
       opened.onPresenceChange = () => this.schedulePresence();
@@ -451,7 +463,7 @@ export class QuireServer {
         ws.on("pong", () => this.answered.add(ws));
         if (token) this.grants.set(ws, token);
         ws.on("close", () => { this.answered.delete(ws); this.grants.delete(ws); });
-        this.room(path).add(ws, role, isAgent);
+        this.room(path).add(ws, role, isAgent, url.searchParams.get("agent"));
       });
     });
 
@@ -490,6 +502,7 @@ export class QuireServer {
   private startAfresh(path: string): void {
     if (!this.vault.has(path) || !this.vault.getDoc(path).deleted) return;
     const handle = this.vault.undelete(path);
+    this.ledgers.get(handle)?.reset();
     handle.doc.transact(() => handle.text.delete(0, handle.text.length), "document:new");
   }
 
