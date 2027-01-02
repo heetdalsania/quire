@@ -199,6 +199,15 @@ export function committedText(text: Y.Text): string {
   return out;
 }
 
+/** What the file would hold if every pending suggestion were accepted. */
+export function acceptedText(text: Y.Text): string {
+  let out = "";
+  for (const op of text.toDelta() as Array<{ insert?: string; attributes?: Record<string, string> }>) {
+    if (typeof op.insert === "string" && !op.attributes?.[ATTR_SUGGEST_DELETE]) out += op.insert;
+  }
+  return out;
+}
+
 interface VisibleRun {
   /** Offset within the committed projection. */
   committed: number;

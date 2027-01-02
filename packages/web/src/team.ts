@@ -38,6 +38,7 @@ export interface ActivityEvent {
   detail?: string;
   inserted?: number;
   deleted?: number;
+  lost?: string[];
 }
 
 export function renderTasks(
@@ -118,7 +119,8 @@ export function describeActivity(event: ActivityEvent): string {
     : VERBS[event.kind] ?? event.kind;
   const size = event.kind === "edit" ? ` (+${event.inserted ?? 0} / -${event.deleted ?? 0})` : "";
   const detail = event.detail && event.kind !== "external" && event.kind !== "signoff" ? ` - ${event.detail}` : "";
-  return `${who} ${verb} ${event.path}${size}${detail}`;
+  const lost = event.lost?.length ? `. Changed or removed: ${event.lost.join(", ")}` : "";
+  return `${who} ${verb} ${event.path}${size}${detail}${lost}`;
 }
 
 export function renderActivity(events: ActivityEvent[], onOpen: (path: string) => void, empty: string): HTMLElement[] {

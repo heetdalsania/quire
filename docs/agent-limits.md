@@ -15,9 +15,10 @@ Agents and browsers send Yjs updates. An update from a connection that declared 
 through these steps in `packages/server/src/room.ts`, and the first refusal ends it:
 
 1. Would it approve a document, loosen a limit, or open too many comments?
-2. If the document is propose-only or has locked sections, the host applies the update to a copy and
-   compares before and after. Propose-only means the text without pending suggestions, which is what
-   the file holds, must be the same. A locked section must keep its text, marks, heading and end.
+2. If the document has a rule about its content, the host applies the update to a copy and compares
+   before and after. Propose-only means the text without pending suggestions, which is what the file
+   holds, must be the same. A locked section must keep its text, marks, heading and end. The other
+   two rules are the contract below.
 3. Does it fit what is left of the agent's budgets? Only changes new to the document count.
 
 Then it is applied, sent to everyone and saved. A refused update changes nothing, costs nothing, and
@@ -25,7 +26,28 @@ the agent is told why. An update that cannot be read, or that builds on one the 
 is refused in step 2: Yjs would otherwise hold it and apply it later, when nobody is checking.
 
 Judging the result, not the request, is what makes this hold for any client. A copy costs time on a
-large document, so it is skipped in edit mode with nothing locked.
+large document, so it is skipped in edit mode with no such rule set.
+
+## Contracts
+
+A contract says what an edit may change and what has to be there afterwards. It has two parts, and
+either can be used alone:
+
+- **Only some sections.** Agents may change the sections you tick. Everything else, including where
+  those sections begin and end, must come out as it went in.
+- **Keep.** Numbers, links, quotes or code that are already in the document must still be there, in
+  the same order. An agent can reword around them and add more.
+
+Keeping is judged twice when suggestions are pending: on the file, and on what the file would be if
+every suggestion were accepted. Order counts because swapping two figures keeps both and makes both
+wrong, so moving a paragraph that holds a kept item is refused too.
+
+These are found by how they are written: digits with their sign, currency and percent mark, link
+targets, text in double quotation marks or a block quote, and code in backticks or a fenced block.
+List numbering is ignored.
+
+Without a contract, nothing is refused, but when an agent's edit changes or removes one of these,
+Activity says which.
 
 ## The rules
 
@@ -35,6 +57,9 @@ large document, so it is skipped in edit mode with nothing locked.
 | Propose-only: agents can only suggest, and cannot accept | Host | `packages/server/test/agent-limits.test.ts`: "takes only suggestions in propose mode, whatever client sent the edit" |
 | Locked sections do not change, by edit or suggestion | Host | `packages/server/test/agent-limits.test.ts`: "keeps agents out of locked sections, and people free to edit them" |
 | A lock covers the smaller headings under it | Host | `packages/bridge/test/policy.test.ts`: "covers smaller headings and stops at one of the same or a higher level" |
+| Only the chosen sections change, by edit or suggestion | Host | `packages/server/test/agent-limits.test.ts`: "keeps everything outside the sections agents may change" |
+| What must be kept is still there, in order | Host | `packages/server/test/agent-limits.test.ts`: "does not let an agent lose what it must keep" |
+| A contract that cannot be read stops agents | Host | `packages/server/test/agent-limits.test.ts`: "cannot be relaxed by an agent, or broken with something unreadable" |
 | Edits sent out of order are judged too | Host | `packages/server/test/agent-limits.test.ts`: "cannot be got round by sending edits out of order" |
 | Budgets do not restart when an agent reconnects | Host | `packages/server/test/agent-limits.test.ts`: "are not renewed by reconnecting" |
 | Each agent has its own budget in each document | Host | `packages/server/test/agent-limits.test.ts`: "belong to one agent on one document" |
@@ -52,7 +77,8 @@ large document, so it is skipped in edit mode with nothing locked.
 - **Changes outside Quire.** An agent with access to the folder can edit the file directly. Quire
   merges that like any change on disk.
 - **People.** Anyone who can edit may change a locked section, or accept a suggestion made in error.
-- **Bad work within the limits.** The limits bound how much an agent changes, not whether it is right.
+- **Bad work within the limits.** The limits bound what an agent changes, not whether it is right.
+  "Rose 25%" can become "fell 25%" with every number kept.
 - **A restart.** Budgets are kept in memory, so restarting Quire starts them again.
 
 ## Alternatives considered

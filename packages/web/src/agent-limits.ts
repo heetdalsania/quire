@@ -1,5 +1,6 @@
-/** Budgets and locked sections, where a person sets them. The host is what enforces them. */
+/** Budgets, locked sections and contracts, where a person sets them. The host is what enforces them. */
 
+import { KEPT_KINDS, type KeptKind } from "@quire/bridge/facts";
 import { headings } from "@quire/bridge/headings";
 import { type AgentPolicy, headingName } from "@quire/bridge/policy";
 import { t } from "./i18n.js";
@@ -15,6 +16,8 @@ export interface LimitsHost {
   change(params: Record<string, string>): Promise<{ policy: AgentPolicy; usage: AgentUsage[] }>;
   report(message: string, bad?: boolean): void;
 }
+
+const KEPT_LABELS: Record<KeptKind, string> = { numbers: "Numbers, dates and amounts", links: "Links", quotes: "Quotes", code: "Code" };
 
 export interface LockChoice { heading: string; level: number; locked: boolean; by: string | null; missing: boolean }
 
@@ -102,37 +105,76 @@ export function agentLimits(host: LimitsHost): HTMLElement {
   showUsage(host.usage);
   wrap.append(used, reset);
 
-  const group = document.createElement("fieldset");
-  const legend = document.createElement("legend");
-  legend.textContent = t("Sections agents may not change");
-  group.append(legend);
-  const boxes = new Map<string, HTMLInputElement>();
-  /** In place, so the box someone just pressed keeps its focus. */
-  const showLocks = (): void => {
-    for (const choice of lockChoices(host.markdown, policy.lockedSections)) {
-      const box = boxes.get(headingName(choice.heading));
-      if (!box) continue;
-      box.checked = choice.locked || choice.by !== null;
-      box.disabled = choice.by !== null && !choice.locked;
-      box.parentElement!.title = box.disabled ? `${t("Locked with")} ${choice.by}` : "";
+  /** A box per heading. The two lists differ only in what a tick means. */
+  const sectionBoxes = (list: {
+    legend: string; names: () => string[]; on: string; off: string; ticked: string; unticked: string; within: string; none: string;
+  }): HTMLFieldSetElement => {
+    const group = document.createElement("fieldset");
+    const legend = document.createElement("legend");
+    legend.textContent = t(list.legend);
+    group.append(legend);
+    const boxes = new Map<string, HTMLInputElement>();
+    /** In place, so the box someone just pressed keeps its focus. */
+    const show = (): void => {
+      for (const choice of lockChoices(host.markdown, list.names())) {
+        const box = boxes.get(headingName(choice.heading));
+        if (!box) continue;
+        box.checked = choice.locked || choice.by !== null;
+        box.disabled = choice.by !== null && !choice.locked;
+        box.parentElement!.title = box.disabled ? `${t(list.within)} ${choice.by}` : "";
+      }
+    };
+    for (const { heading, level, missing } of lockChoices(host.markdown, list.names())) {
+      const label = document.createElement("label");
+      label.style.setProperty("--depth", String(level - 1));
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.onchange = async () => {
+        const tick = box.checked;
+        await apply({ [tick ? list.on : list.off]: heading }, tick ? t(list.ticked) : t(list.unticked));
+        show();
+      };
+      boxes.set(headingName(heading), box);
+      label.append(box, missing ? `${heading} (${t("not in this document")})` : heading);
+      group.append(label);
     }
+    if (boxes.size === 0) group.append(hint(t(list.none)));
+    show();
+    return group;
   };
-  for (const { heading, level, missing } of lockChoices(host.markdown, policy.lockedSections)) {
+  wrap.append(sectionBoxes({
+    legend: "Sections agents may not change", names: () => policy.lockedSections, on: "lock", off: "unlock",
+    ticked: "Section locked.", unticked: "Section unlocked.", within: "Locked with", none: "This document has no headings to lock.",
+  }));
+
+  const keep = document.createElement("fieldset");
+  const keepLegend = document.createElement("legend");
+  keepLegend.textContent = t("Agents must keep");
+  keep.append(keepLegend);
+  for (const kind of KEPT_KINDS) {
     const label = document.createElement("label");
-    label.style.setProperty("--depth", String(level - 1));
     const box = document.createElement("input");
     box.type = "checkbox";
+    box.checked = policy.keep.includes(kind);
     box.onchange = async () => {
-      const lock = box.checked;
-      await apply({ [lock ? "lock" : "unlock"]: heading }, lock ? t("Section locked.") : t("Section unlocked."));
-      showLocks();
+      await apply({ [box.checked ? "keep" : "unkeep"]: kind }, t(box.checked ? "Agents have to leave these as they are." : "Agents may change these again."));
+      box.checked = policy.keep.includes(kind);
     };
-    boxes.set(headingName(heading), box);
-    label.append(box, missing ? `${heading} (${t("not in this document")})` : heading);
-    group.append(label);
+    label.append(box, t(KEPT_LABELS[kind]));
+    keep.append(label);
   }
-  if (boxes.size === 0) group.append(hint(t("This document has no headings to lock.")));
-  showLocks();
-  wrap.append(group);
+  wrap.append(keep);
+
+  // Folded away until it is used: most documents need one list of headings at most.
+  const narrow = document.createElement("details");
+  narrow.open = policy.onlySections.length > 0;
+  const summary = document.createElement("summary");
+  summary.textContent = t("Let agents change only some sections");
+  narrow.append(summary, sectionBoxes({
+    legend: "With none ticked, agents may change any section that is not locked.", names: () => policy.onlySections, on: "allow", off: "disallow",
+    ticked: "Agents may change this section, and no section that is not ticked.", unticked: "Section removed from the ones agents may change.",
+    within: "Allowed with", none: "This document has no headings to choose.",
+  }));
+  wrap.append(narrow);
   return wrap;
 }

@@ -15,7 +15,7 @@ import {
   replayFrameText,
   BudgetLedger,
   headingName,
-  isAgentMode,
+  isAgentMode, isKeptKind, KEPT_KINDS,
   type DocHandle,
   readPolicy,
   registerAuthor,
@@ -1236,12 +1236,22 @@ export class QuireServer {
       if (lock !== null && !headingName(lock)) return json({ error: "lock must be a heading" }, 400);
       if (unlock !== null) sections = sections.filter((s) => headingName(s) !== headingName(unlock));
       if (lock !== null && !sections.some((s) => headingName(s) === headingName(lock))) sections = [...sections, lock];
-      if (sections.length > 200 || sections.some((s) => s.length > 500)) return json({ error: "Too many locked sections, or a heading that is too long" }, 400);
+      const current = readPolicy(handle.doc);
+      let only = current.onlySections;
+      const [allow, disallow] = [asked("allow"), asked("disallow")];
+      if (allow !== null && !headingName(allow)) return json({ error: "allow must be a heading" }, 400);
+      if (disallow !== null) only = only.filter((s) => headingName(s) !== headingName(disallow));
+      if (allow !== null && !only.some((s) => headingName(s) === headingName(allow))) only = [...only, allow];
+      if ([sections, only].some((list) => list.length > 200 || list.some((s) => s.length > 500))) return json({ error: "Too many sections, or a heading that is too long" }, 400);
+      const [keep, unkeep] = [asked("keep"), asked("unkeep")];
+      if ([keep, unkeep].some((kind) => kind !== null && !isKeptKind(kind))) return json({ error: `keep and unkeep must be one of ${KEPT_KINDS.join(", ")}` }, 400);
       const policy = writePolicy(handle.doc, {
         ...budgets,
         ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
         ...(mode !== null ? { mode } : {}),
         lockedSections: sections,
+        onlySections: only,
+        keep: KEPT_KINDS.filter((kind) => kind === keep || (kind !== unkeep && current.keep.includes(kind))),
       });
       if (asked("reset") === "1") this.budgets(path).reset();
       json({ policy, usage: this.agentUsage(path) });

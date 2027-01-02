@@ -28,6 +28,8 @@ export interface ActivityEvent {
   detail?: string;
   inserted?: number;
   deleted?: number;
+  /** Numbers, links, quotes and code an agent's edit changed or removed, the first few. */
+  lost?: string[];
 }
 
 export type ActivityInput = Omit<ActivityEvent, "id" | "at"> & { at?: number };
@@ -37,6 +39,8 @@ const COALESCE_MS = 60_000;
 /** A reconnect inside this window is a blip, not someone leaving and coming back. */
 const REJOIN_MS = 15_000;
 const LIMIT = 1000;
+/** Enough to make someone look, without keeping a second copy of the document. */
+export const MAX_LOST = 5;
 
 export class ActivityLog {
   private events: ActivityEvent[] = [];
@@ -74,6 +78,8 @@ export class ActivityLog {
     if (input.kind === "edit" && last?.kind === "edit" && last.via === input.via && at - last.at < COALESCE_MS) {
       last.inserted = (last.inserted ?? 0) + (input.inserted ?? 0);
       last.deleted = (last.deleted ?? 0) + (input.deleted ?? 0);
+      const lost = [...new Set([...(last.lost ?? []), ...(input.lost ?? [])])].slice(0, MAX_LOST);
+      if (lost.length) last.lost = lost;
       last.at = at;
       this.changed(last);
       return last;

@@ -38,7 +38,16 @@ it("sets the mode, both budgets and locks, one at a time or together", async () 
   expect(readPolicy(doc())).toMatchObject({ mode: "propose", maxInserts: 500, maxDeletes: 0 });
 });
 
+it("sets what agents may change and must keep, one at a time", async () => {
+  expect((await set({ allow: "Plan" })).body.policy).toMatchObject({ onlySections: ["Plan"], keep: [], lockedSections: [] });
+  expect((await set({ allow: "*plan*", keep: "links" })).body.policy).toMatchObject({ onlySections: ["Plan"], keep: ["links"] });
+  expect((await set({ allow: "This | that", keep: "numbers" })).body.policy).toMatchObject({ onlySections: ["Plan", "This | that"], keep: ["numbers", "links"] });
+  expect((await set({ disallow: "PLAN", unkeep: "links" })).body.policy).toMatchObject({ onlySections: ["This | that"], keep: ["numbers"] });
+  expect((await set({ mode: "propose" })).body.policy).toMatchObject({ onlySections: ["This | that"], keep: ["numbers"] });
+});
+
 it.each([
+  { allow: " " }, { allow: "x".repeat(501) }, { keep: "nonsense" }, { unkeep: "" }, { keep: "toString" },
   { mode: "nonsense" }, { mode: "" }, { mode: "toString" }, { inserts: "-1" }, { inserts: "1.5" }, { inserts: "" }, { inserts: "1000001" },
   { deletes: "many" }, { deletes: "1e3" }, { lock: " " }, { lock: "x".repeat(501) }, { comments: "x" }, { inserts: "5", mode: "nonsense" },
 ])("refuses %o and changes nothing", async (params) => {

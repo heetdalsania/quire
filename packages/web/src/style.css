@@ -700,6 +700,9 @@ body.focus-mode #preview > * { margin-left: auto; margin-right: auto; }
   display: flex; align-items: baseline; gap: 7px; padding: 4px 0 4px calc(var(--depth, 0) * 12px);
   font-size: 12.5px; overflow-wrap: anywhere;
 }
+.agent-limits details { margin-top: 14px; }
+.agent-limits summary { padding: 4px 0; font-size: 12.5px; color: var(--subtle); cursor: pointer; }
+.agent-limits details fieldset { margin-top: 4px; }
 .agent-limits input[type="checkbox"] { flex: none; accent-color: var(--accent); }
 
 .share-field {
