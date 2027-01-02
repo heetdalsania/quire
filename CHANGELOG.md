@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Approving a document no longer leaves the side panel moving up and down by a pixel, which WebKit could
+  do for as long as the panel stayed scrolled to that place.
+
 ## 0.1.0-beta.7 - 2027-01-01
 
 - A host that was asleep or stalled for a moment no longer disconnects everyone when it wakes. It

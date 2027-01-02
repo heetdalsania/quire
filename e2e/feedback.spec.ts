@@ -130,6 +130,45 @@ test("an approval shows when the text has moved on, and what moved", async ({ pa
   await expect.poll(() => server.activity.list().filter((e) => e.kind === "signoff").map((e) => [e.actor, e.detail])).toEqual([["Arun", "approved"], ["Arun", "approved"]]);
 });
 
+test("approving in a scrolled panel leaves it still, and a new suggestion does not push the reader away", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { doc, text } = server.vault.getDoc("plan.md");
+  const store = new CommentStore(doc);
+  for (let i = 0; i < 12; i++) store.add({ text, from: 2, to: 6, body: `Comment ${i}`, authorId: "u_heet01", authorName: "Heet" });
+  await named(page, "Arun");
+  await page.goto(`${base}/?doc=plan.md`);
+  await live(page);
+  await expect(page.locator("#comments .card")).toHaveCount(12);
+  // WebKit could move the panel a pixel up and down for good, depending on where it was scrolled to.
+  const moving = await page.evaluate(async () => {
+    const rail = document.querySelector("#rail")!;
+    const frames = async (n: number) => { for (let i = 0; i < n; i++) await new Promise((done) => requestAnimationFrame(done)); };
+    const press = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("#signoffs button")].find((b) => b.textContent === name)!.click();
+    const found: string[] = [];
+    for (let from = 20; from <= 130; from += 7) {
+      rail.scrollTop = from;
+      await frames(2);
+      press("Approve");
+      await frames(2);
+      const seen = [rail.scrollTop];
+      for (let i = 0; i < 4; i++) { await frames(1); seen.push(rail.scrollTop); }
+      if (seen.filter((at, i) => i > 0 && at !== seen[i - 1]).length > 2) found.push(`from ${from}: ${seen.join(", ")}`);
+      press("Withdraw");
+    }
+    return found;
+  });
+  expect(moving).toEqual([]);
+
+  const last = page.locator("#comments .card").last();
+  await page.locator("#rail").evaluate((rail) => { rail.scrollTop = 500; });
+  const before = (await last.boundingBox())!.y;
+  const agent = await agentCalls();
+  await agent.call("edit_document", { path: "plan.md", old_text: "Friday", new_text: "Monday", suggest: true });
+  await agent.close();
+  await expect(page.locator("#suggestions .card")).toHaveCount(1);
+  await expect.poll(async () => Math.abs((await last.boundingBox())!.y - before)).toBeLessThan(3);
+});
+
 test("comments go to an agent with one click, and its answers come back to the thread", async ({ page }) => {
   await named(page, "Heet");
   await page.goto(`${base}/?doc=plan.md`);
