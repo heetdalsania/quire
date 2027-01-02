@@ -77,7 +77,7 @@ every rule, where it is enforced and the test that proves it.
 ### Limits that did not hold in 0.1.0-beta.1 to 0.1.0-beta.6
 
 These versions described the limits above as enforced by the server, but parts were not. All are
-fixed in the next release. Read-only mode did hold, so use it until you update if a document must
+fixed in 0.1.0-beta.7. Read-only mode did hold, so use it until you update if a document must
 not change.
 
 - **Propose-only** was checked only by the MCP `edit_document` tool. `append_document`, any other

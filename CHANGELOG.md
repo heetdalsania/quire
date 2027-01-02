@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.7 - 2027-01-01
 
 - A host that was asleep or stalled for a moment no longer disconnects everyone when it wakes. It
   took answers it had not read yet for silence.
