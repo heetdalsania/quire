@@ -1,6 +1,8 @@
 import { access, readFile, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 /**
  * Refuse to publish something that will not run.
@@ -102,6 +104,20 @@ if (await exists("dist/quire.js")) {
   } catch (error) {
     const detail = String(error.stderr || error.message).split("\n")[0];
     problems.push(`quire --version fails: ${detail}`);
+  }
+}
+
+if (await exists("dist/quire-mcp.js")) {
+  // Ask the way an MCP client does. Clients show this version, so it has to be the real one.
+  const client = new Client({ name: "check-release", version: "1" });
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(cli, "dist/quire-mcp.js")] }), { timeout: 20_000 });
+    const { version } = client.getServerVersion() ?? {};
+    if (version !== pkg.version) problems.push(`quire-mcp reports version ${JSON.stringify(version)}, expected ${pkg.version}`);
+  } catch (error) {
+    problems.push(`quire-mcp does not answer an MCP client: ${String(error.message).split("\n")[0]}`);
+  } finally {
+    await client.close();
   }
 }
 

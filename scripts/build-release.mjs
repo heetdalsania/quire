@@ -26,6 +26,8 @@ await rm(join(out, "web"), { recursive: true, force: true });
 await rm(join(out, "registry"), { recursive: true, force: true });
 await mkdir(join(out, "dist"), { recursive: true });
 
+const pkg = JSON.parse(await readFile(join(out, "package.json"), "utf8"));
+
 for (const [entry, name] of [
   ["packages/cli/bin/quire.js", "quire.js"],
   ["packages/mcp/bin/quire-mcp.js", "quire-mcp.js"],
@@ -38,6 +40,7 @@ for (const [entry, name] of [
     target: "node22",
     format: "esm",
     external,
+    define: { __QUIRE_VERSION__: JSON.stringify(pkg.version) },
     // Some dependencies (ws among them) are CommonJS and call require() for Node
     // builtins. In ESM output esbuild replaces that with a shim that throws unless a
     // global `require` exists, so one is provided from import.meta.url.
@@ -71,6 +74,5 @@ for (const file of ["README.md", "LICENSE", "SECURITY.md"]) {
   await cp(join(root, file), join(out, file));
 }
 
-const pkg = JSON.parse(await readFile(join(out, "package.json"), "utf8"));
 console.log(`  staged ${pkg.name}@${pkg.version} in packages/cli`);
 await writeFile(join(out, ".npmignore"), "bin/\n");
