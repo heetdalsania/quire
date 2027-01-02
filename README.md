@@ -125,6 +125,7 @@ inserted and 30 deleted lines after an untouched Google Docs import/export round
 | **Themes** | Sixteen colourways — Paper, Ink, Nord, Gruvbox, Solarized, Dracula, Tokyo Night, Catppuccin, Everforest, Monokai, Sepia, Terminal, and classic light and dark. Contrast is corrected per theme and asserted in tests |
 | **Live updates** | Files created by an agent, by Discover, or by another tool appear immediately |
 | **Provenance receipts** | One click turns a document into a shareable page: how much a person wrote, how much an agent did, which suggestions were accepted, and a replay of it being written. Self-contained HTML — no server, no account, works offline |
+| **Signed records** | Download who wrote a document and who approved it, signed by your copy of Quire. `quire --verify record.json document.md` shows that the record is unaltered and the text is the one it is about. Names are still what people called themselves |
 | **Review requests** | Send a link with a brief. The reviewer comments without an account, and comment-only is enforced by the server rather than by hiding the editor |
 | **Suggesting mode** | People get the same suggest mode agents have. Your edits become proposals and stay off disk until accepted |
 | **Invitations** | **Share > Invite someone** writes one message with one link. Whoever opens it types a name and is in, with an optional ready-made setup command for their agent. It warns first if a document seems to contain a password or key. Revoking a link also disconnects anyone using it |

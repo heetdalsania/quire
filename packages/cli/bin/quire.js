@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { QuireServer } from "@quire/server";
 import { readQuickTunnelHost } from "./quick-tunnel-host.js";
+import { verifyRecord } from "./verify-record.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { version } = JSON.parse(readFileSync(resolve(here, "../package.json"), "utf8"));
@@ -23,6 +24,12 @@ const args = process.argv.slice(2);
 if (args.includes("--version") || args.includes("-v")) {
   console.log(version);
   process.exit(0);
+}
+
+if (args[0] === "--verify") {
+  const key = args.indexOf("--key");
+  const files = args.slice(1).filter((_, i) => key === -1 || (i + 1 !== key && i + 1 !== key + 1));
+  process.exit(verifyRecord(files[0], files[1], key === -1 ? null : args[key + 1]));
 }
 
 if (args.includes("--help") || args.includes("-h")) {
@@ -49,6 +56,9 @@ if (args.includes("--help") || args.includes("-h")) {
                           new entries can only be appended at the document end. Repeatable.
     --agent-activity-log <path>  Append a basic record after each committed agent edit.
                           Requires the same path in --append-only-log.
+    --verify <record.json> [document.md] [--key <fingerprint>]
+                          Check a signed record, and that the document is the one it is
+                          about. Reads those files and nothing else.
     --git                 Opt in to periodic git snapshots of Markdown changed by Quire
     --no-discover         Disable the Discover tab (no outbound requests at all)
     --no-search           Keep the curated index, but disable live GitHub search

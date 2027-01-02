@@ -43,6 +43,8 @@ import {
 import { ExecRefused, formatResult, runBlock, supportedLanguages } from "./exec.js";
 import { collectReceipt, renderReceipt } from "./receipt.js";
 import { ClaimError, DEFAULT_MINUTES, MAX_MINUTES, SectionClaims } from "./claims.js";
+import { makeRecord, signingKey, signRecord } from "./record.js";
+import { agentTrace, committedRevision, VERSION } from "./trace.js";
 import { workFor } from "./work.js";
 import { isLocalOwnerRequest, isRequestAllowed, isSafeDocPath } from "./security.js";
 import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
@@ -1457,6 +1459,24 @@ export class QuireServer {
         );
       }
       return;
+    }
+
+    if ((url.pathname === "/api/record" || url.pathname === "/api/trace") && req.method === "GET") {
+      res.setHeader("Cache-Control", "no-store");
+      const path = url.searchParams.get("doc") ?? "";
+      if (!isSafeDocPath(path)) return json({ error: "Unsafe path" }, 400);
+      if (!allows(path)) return;
+      if (!this.vault.list().includes(path)) return json({ error: "Document not found" }, 404);
+      const handle = this.vault.getDoc(path);
+      if (url.pathname === "/api/trace") {
+        return json(agentTrace(handle, VERSION, await committedRevision(this.vault.root, path, handle.getContent())));
+      }
+      if (this.opts.persist === false) return json({ error: "This host keeps nothing (--no-persist), so it has no key to sign with." }, 409);
+      try {
+        return json(signRecord(makeRecord(handle), signingKey(join(this.vault.root, ".quire", "keys", "signing-key.pem"))));
+      } catch (error) {
+        return json({ error: (error as Error).message }, 500);
+      }
     }
 
     if (url.pathname === "/api/receipt") {
