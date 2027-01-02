@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { committedText } from "./attribution.js";
 
 /**
  * Agent leashes.
@@ -224,6 +225,106 @@ export function isRangeLocked(
   to: number,
 ): Section | null {
   return lockedRanges(markdown, locked).find((s) => from < s.to && to > s.from) ?? null;
+}
+
+export const lockedMessage = (heading: string): string => `"${heading}" is locked against agent edits in this document.`;
+
+interface Chunk {
+  text: string;
+  /** Everything else recorded on this stretch, in one comparable string. */
+  marks: string;
+}
+
+/** A document as stretches of text with their marks; neighbours that match are joined. */
+function chunksOf(text: Y.Text): Chunk[] {
+  const out: Chunk[] = [];
+  for (const op of text.toDelta() as Array<{ insert?: unknown; attributes?: Record<string, unknown> }>) {
+    if (typeof op.insert !== "string" || op.insert.length === 0) continue;
+    const marks = JSON.stringify(Object.entries(op.attributes ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const last = out.at(-1);
+    if (last?.marks === marks) last.text += op.insert;
+    else out.push({ text: op.insert, marks });
+  }
+  return out;
+}
+
+/** Each locked section's heading, with its content in a form that can be compared. */
+function lockedContents(chunks: Chunk[], locked: string[]): Array<{ heading: string; content: string }> {
+  return lockedRanges(chunks.map((c) => c.text).join(""), locked).map(({ heading, from, to }) => {
+    const inside: Chunk[] = [];
+    let at = 0;
+    for (const chunk of chunks) {
+      const text = chunk.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+      if (text) inside.push({ text, marks: chunk.marks });
+      at += chunk.text.length;
+    }
+    return { heading, content: JSON.stringify(inside) };
+  });
+}
+
+/**
+ * The first locked section that is not the same afterwards, or null when all of them are.
+ *
+ * Text that ends up inside a section counts as changing it, wherever it was typed. Losing the
+ * heading counts too, since the heading is what the lock is attached to. Given live text, the
+ * marks are compared as well: a proposed deletion changes a section without changing its words.
+ */
+export function changedLockedSection(before: Y.Text | string, after: Y.Text | string, locked: string[]): string | null {
+  if (locked.length === 0) return null;
+  const read = (text: Y.Text | string) => lockedContents(typeof text === "string" ? [{ text, marks: "" }] : chunksOf(text), locked);
+  const now = read(after);
+  let next = 0;
+  for (const section of read(before)) {
+    while (next < now.length && now[next]!.content !== section.content) next++;
+    if (next === now.length) return section.heading;
+    next++;
+  }
+  return null;
+}
+
+/**
+ * Why a document in propose mode, or with locked sections, must refuse this agent update.
+ *
+ * The update is tried on a copy and judged by what it did, so it does not matter which tool
+ * or client produced it. Null means it may be applied.
+ */
+export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
+  const policy = readPolicy(doc);
+  // Read-only refuses everything elsewhere, and an ordinary document should not pay for a copy.
+  if (policy.mode === "read-only" || (policy.mode === "edit" && policy.lockedSections.length === 0)) return null;
+  const copy = new Y.Doc();
+  try {
+    // This carries updates still waiting for an earlier one, so completing them is judged too.
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(copy, update);
+    if (isIncomplete(update, copy)) return "This edit builds on one the document does not have. Read the document again before retrying.";
+    const before = doc.getText("content");
+    const after = copy.getText("content");
+    if (policy.mode !== "edit" && committedText(after) !== committedText(before)) {
+      return "Agents can only propose changes to this document. Send the edit as a suggestion for a person to accept.";
+    }
+    const changed = changedLockedSection(before, after, policy.lockedSections);
+    return changed === null ? null : lockedMessage(changed);
+  } catch {
+    return "This edit could not be read, so it was not applied.";
+  } finally {
+    copy.destroy();
+  }
+}
+
+/**
+ * Whether part of an update is still waiting after being applied.
+ *
+ * Yjs keeps such a part and applies it once whatever it depends on arrives, which may be
+ * someone else's edit. Nobody would be checking it by then.
+ */
+function isIncomplete(update: Uint8Array, applied: Y.Doc): boolean {
+  const decoded = Y.decodeUpdate(update);
+  if (decoded.structs.some((s) => s.id.clock + s.length > Y.getState(applied.store, s.id.client))) return true;
+  for (const [client, ranges] of decoded.ds.clients) {
+    if (ranges.some((r) => r.clock + r.len > Y.getState(applied.store, client))) return true;
+  }
+  return false;
 }
 
 /**

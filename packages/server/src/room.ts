@@ -10,7 +10,7 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { AgentBudget, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { AgentBudget, brokenLimit, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -286,6 +286,11 @@ export class Room {
               this.refuse(socket, crowded);
               return;
             }
+            const broken = this.breaksLimit(message);
+            if (broken) {
+              this.refuse(socket, broken);
+              return;
+            }
             const verdict = this.admitAgentUpdate(socket, budget, message);
             if (!verdict.allowed) {
               // Tell the agent why, so it can fall back to proposing rather than
@@ -361,6 +366,19 @@ export class Room {
     } catch {
       // Unreadable is not admitted: the policy is the one thing an agent must not get round.
       return "An agent cannot relax its own limits. A person can change them in the Insight panel.";
+    }
+  }
+
+  /** Propose mode and locked sections, checked here so they hold for any client. */
+  private breaksLimit(message: Uint8Array): string | null {
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return null;
+      return brokenLimit(this.handle.doc, decoding.readVarUint8Array(decoder));
+    } catch {
+      return "This edit could not be read, so it was not applied.";
     }
   }
 

@@ -1,6 +1,6 @@
 import fastDiff from "fast-diff";
 import type * as Y from "yjs";
-import { type Author, insertAttributed } from "@quire/bridge";
+import { type Author, insertAttributed, proposeDelete } from "@quire/bridge";
 
 /**
  * Tasks are ordinary Markdown checkboxes.
@@ -126,14 +126,18 @@ export function changeTask(source: string, change: { state?: TaskState | undefin
   return line;
 }
 
-/** Write a changed task line into the live document, touching only the characters that differ. */
-export function writeTask(text: Y.Text, start: number, source: string, next: string, author: Author, run?: string): void {
+/**
+ * Write a changed task line into the live document, touching only the characters that differ.
+ * With a suggestion id the change is proposed, and the line keeps its text until it is accepted.
+ */
+export function writeTask(text: Y.Text, start: number, source: string, next: string, author: Author, run?: string, suggestion?: string): void {
   text.doc?.transact(() => {
     let at = start;
     for (const [op, chunk] of fastDiff(source, next)) {
-      if (op === -1) text.delete(at, chunk.length);
+      if (op === -1 && !suggestion) text.delete(at, chunk.length);
       else {
-        if (op === 1) insertAttributed(text, at, chunk, author, { run });
+        if (op === -1) proposeDelete(text, at, at + chunk.length, author, suggestion!);
+        if (op === 1) insertAttributed(text, at, chunk, author, { run, suggestion });
         at += chunk.length;
       }
     }

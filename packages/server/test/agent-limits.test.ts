@@ -7,10 +7,10 @@ import * as encoding from "lib0/encoding";
 import WebSocket from "ws";
 import { readSyncMessage, writeSyncStep1, writeUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
-import { CommentStore, readPolicy, writePolicy } from "@quire/bridge";
+import { acceptSuggestion, CommentStore, committedText, insertAttributed, pendingSuggestions, proposeDelete, readPolicy, writePolicy, type Author } from "@quire/bridge";
 import { QuireServer } from "../src/index.js";
 
-/** Agents cannot relax their own leash, and cannot bury a document in comments. */
+/** Limits on agents hold for any client, because the host checks them and not the client. */
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let dir: string;
@@ -49,14 +49,14 @@ async function connect(agent: boolean) {
   writeSyncStep1(step1, doc);
   ws.send(encoding.toUint8Array(step1));
   await sleep(300);
-  doc.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin === "peer") return;
+  const send = (update: Uint8Array) => {
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, 0);
     writeUpdate(enc, update);
     ws.send(encoding.toUint8Array(enc));
-  });
-  return { doc, notices, comments: new CommentStore(doc), text: doc.getText("content"), close: () => ws.close() };
+  };
+  doc.on("update", (update: Uint8Array, origin: unknown) => { if (origin !== "peer") send(update); });
+  return { doc, notices, send, comments: new CommentStore(doc), text: doc.getText("content"), close: () => ws.close() };
 }
 const hostPolicy = () => readPolicy(server.vault.getDoc("plan.md").doc);
 const hostComments = () => new CommentStore(server.vault.getDoc("plan.md").doc).list();
@@ -123,4 +123,112 @@ it("stops an agent at the open comment limit, and lets it carry on once some are
   expect(person.notices).toEqual([]);
   expect(hostComments().filter((c) => !c.resolved)).toHaveLength(5);
   person.close();
+});
+
+const claude: Author = { id: "agent-claude", name: "Claude", color: "#fff", kind: "agent" };
+const heet: Author = { id: "u_heet", name: "Heet", color: "#000", kind: "human" };
+const TEXT = "# Plan\n\nShip on Friday. The team is small.\n";
+const host = () => server.vault.getDoc("plan.md");
+const onlyPropose = "Agents can only propose changes to this document. Send the edit as a suggestion for a person to accept.";
+const lockedOut = "\"Rules\" is locked against agent edits in this document.";
+
+/** Do something as an agent on its own connection, and report what the host said. */
+async function asAgent(act: (agent: Awaited<ReturnType<typeof connect>>) => void): Promise<string[]> {
+  const agent = await connect(true);
+  act(agent);
+  await sleep(250);
+  agent.close();
+  return agent.notices;
+}
+
+it("takes only suggestions in propose mode, whatever client sent the edit", async () => {
+  writePolicy(host().doc, { mode: "propose" });
+  expect(await asAgent((a) => insertAttributed(a.text, 0, "RAW ", claude))).toEqual([onlyPropose]);
+  expect(await asAgent((a) => a.text.delete(0, 6))).toEqual([onlyPropose]);
+  // Hiding a person's words by marking them as a suggestion would take them off disk too.
+  expect(await asAgent((a) => a.text.format(8, 4, { si: "s_hide" }))).toEqual([onlyPropose]);
+  expect(host().getContent()).toBe(TEXT);
+
+  // Refused once, the agent can come back and do it properly.
+  expect(await asAgent((a) => a.doc.transact(() => {
+    proposeDelete(a.text, 16, 22, claude, "s_1");
+    insertAttributed(a.text, 22, "Monday", claude, { suggestion: "s_1" });
+  }))).toEqual([]);
+  expect(pendingSuggestions(host().text)).toEqual(["s_1"]);
+  expect(host().getContent()).toBe(TEXT);
+
+  // Accepting is the person's part.
+  expect(await asAgent((a) => acceptSuggestion(a.text, "s_1"))).toEqual([onlyPropose]);
+  const person = await connect(false);
+  acceptSuggestion(person.text, "s_1");
+  insertAttributed(person.text, person.text.length, "Typed by a person.\n", heet);
+  await sleep(250);
+  expect(person.notices).toEqual([]);
+  expect(host().getContent()).toBe(TEXT.replace("Friday", "Monday") + "Typed by a person.\n");
+  person.close();
+});
+
+it("keeps agents out of locked sections, and people free to edit them", async () => {
+  const start = "# Plan\n\nIntro.\n\n# Rules\n\nDo not touch.\n\n# Notes\n\nOpen.\n";
+  host().doc.transact(() => { host().text.delete(0, host().text.length); host().text.insert(0, start); });
+  writePolicy(host().doc, { lockedSections: ["Rules"] });
+  const at = (words: string) => start.indexOf(words);
+
+  const refused: Array<[string, (a: Awaited<ReturnType<typeof connect>>) => void]> = [
+    ["typing inside", (a) => insertAttributed(a.text, at("not touch"), "RAW ", claude)],
+    ["suggesting inside", (a) => insertAttributed(a.text, at("not touch"), "RAW ", claude, { suggestion: "s_2" })],
+    ["proposing a deletion inside", (a) => proposeDelete(a.text, at("Do not"), at("Do not") + 6, claude, "s_3")],
+    ["adding to its end", (a) => insertAttributed(a.text, at("# Notes"), "More.\n\n", claude)],
+    ["renaming its heading", (a) => insertAttributed(a.text, at("Rules"), "Old ", claude)],
+    ["joining its heading to the line before", (a) => a.text.delete(at("# Rules") - 2, 2)],
+    ["removing the heading that ends it", (a) => a.text.delete(at("# Notes"), 2)],
+    ["removing it", (a) => a.text.delete(at("# Rules"), at("# Notes") - at("# Rules"))],
+  ];
+  for (const [what, act] of refused) expect([what, await asAgent(act)]).toEqual([what, [lockedOut]]);
+  expect(host().text.toString()).toBe(start);
+  expect(pendingSuggestions(host().text)).toEqual([]);
+
+  // Everywhere else is open, including right beside the section.
+  expect(await asAgent((a) => insertAttributed(a.text, at("# Rules"), "Before.\n\n", claude))).toEqual([]);
+  expect(await asAgent((a) => insertAttributed(a.text, a.text.length, "After.\n", claude))).toEqual([]);
+  const person = await connect(false);
+  insertAttributed(person.text, person.text.toString().indexOf("Do not"), "Please. ", heet);
+  await sleep(250);
+  expect(person.notices).toEqual([]);
+  expect(host().getContent()).toBe(start.replace("# Rules", "Before.\n\n# Rules").replace("Do not", "Please. Do not") + "After.\n");
+  person.close();
+}, 30_000);
+
+/** A harmless suggestion, then a direct edit that Yjs cannot place without it. */
+function dependentUpdates(): [Uint8Array, Uint8Array] {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(host().doc));
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  insertAttributed(doc.getText("content"), 0, "Maybe. ", claude, { suggestion: "s_4" });
+  insertAttributed(doc.getText("content"), 3, "RAW ", claude);
+  return updates as [Uint8Array, Uint8Array];
+}
+
+it("cannot be got round by sending edits out of order", async () => {
+  writePolicy(host().doc, { mode: "propose" });
+  const [first, second] = dependentUpdates();
+  const notices = await asAgent((a) => { a.send(second); a.send(first); });
+  expect(notices).toEqual(["This edit builds on one the document does not have. Read the document again before retrying."]);
+  expect(host().getContent()).toBe(TEXT);
+  expect(host().text.toString()).toBe(`Maybe. ${TEXT}`);
+});
+
+it("judges an edit that was waiting since before the limit was set", async () => {
+  const [first, second] = dependentUpdates();
+  expect(await asAgent((a) => a.send(second))).toEqual([]);
+  writePolicy(host().doc, { mode: "propose" });
+  expect(await asAgent((a) => a.send(first))).toEqual([onlyPropose]);
+  expect(host().getContent()).toBe(TEXT);
+});
+
+it("refuses an edit it cannot read", async () => {
+  writePolicy(host().doc, { mode: "propose" });
+  expect(await asAgent((a) => a.send(new Uint8Array([9, 9, 9, 9, 9])))).toHaveLength(1);
+  expect(committedText(host().text)).toBe(TEXT);
 });
