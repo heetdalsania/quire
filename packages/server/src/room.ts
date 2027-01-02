@@ -10,8 +10,9 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { type AgentBudget, BudgetLedger, brokenLimit, KEPT_KINDS, lostItems, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { type AgentBudget, type ClaimedSection, BudgetLedger, brokenLimit, KEPT_KINDS, lostItems, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
 import { MAX_LOST } from "./activity.js";
+import { SectionClaims } from "./claims.js";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -80,6 +81,8 @@ export class Room {
   private readonly ownedClients = new Map<WebSocket, Set<number>>();
   /** Role each socket connected with. View links are enforced here, not in the UI. */
   private readonly roles = new Map<WebSocket, "view" | "comment" | "edit">();
+  /** The ID each agent connection gave, which decides whose claims bind it. */
+  private readonly agentIds = new Map<WebSocket, string | null>();
   /** The budget each agent connection draws on. It belongs to the agent, not the connection. */
   private readonly budgets = new Map<WebSocket, AgentBudget>();
 
@@ -89,6 +92,7 @@ export class Room {
     private readonly appendOnlyLog = false,
     private readonly onAgentEdit?: (path: string, name: string, before: string, after: string) => void,
     private readonly ledger = new BudgetLedger(),
+    private readonly claims = new SectionClaims(),
   ) {
     this.awareness = new Awareness(handle.doc);
     this.awareness.setLocalState(null);
@@ -189,6 +193,11 @@ export class Room {
     this.onActivity({ kind: "refused", ...this.speaker(socket), detail: message });
   }
 
+  /** What the host's own agent has to stay out of, as agents that connect do. */
+  claimsAgainst(agentId: string): ClaimedSection[] {
+    return this.claims.heldByOthers(agentId);
+  }
+
   /** The host's own agents draw on the same budgets as agents that connect. */
   budgetFor(agentId: string): AgentBudget {
     return this.ledger.budgetFor(agentId);
@@ -218,6 +227,7 @@ export class Room {
     // Agents get a leash. Humans do not: a person deleting a lot of text meant to.
     if (isAgent) {
       this.budgets.set(socket, this.ledger.budgetFor(agentId));
+      this.agentIds.set(socket, agentId);
       this.agentSockets.add(socket);
     }
 
@@ -298,7 +308,7 @@ export class Room {
               this.refuse(socket, crowded);
               return;
             }
-            const broken = this.breaksLimit(message);
+            const broken = this.breaksLimit(message, this.agentIds.get(socket) ?? null);
             if (broken) {
               this.refuse(socket, broken);
               return;
@@ -381,14 +391,14 @@ export class Room {
     }
   }
 
-  /** Propose mode, locked sections and contracts, checked here so they hold for any client. */
-  private breaksLimit(message: Uint8Array): string | null {
+  /** Propose mode, locked sections, contracts and claims, checked here so they hold for any client. */
+  private breaksLimit(message: Uint8Array, agentId: string | null): string | null {
     try {
       const decoder = decoding.createDecoder(message);
       decoding.readVarUint(decoder);
       const syncType = decoding.readVarUint(decoder);
       if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return null;
-      return brokenLimit(this.handle.doc, decoding.readVarUint8Array(decoder));
+      return brokenLimit(this.handle.doc, decoding.readVarUint8Array(decoder), this.claims.heldByOthers(agentId));
     } catch {
       return "This edit could not be read, so it was not applied.";
     }
@@ -539,6 +549,7 @@ export class Room {
   private remove(socket: WebSocket): void {
     this.roles.delete(socket);
     this.budgets.delete(socket);
+    this.agentIds.delete(socket);
     if (!this.sockets.delete(socket)) return;
     const who = this.speakers.get(socket);
     if (who) this.onActivity({ kind: "left", actor: who.name, actorKind: who.kind, via: this.via(socket) });

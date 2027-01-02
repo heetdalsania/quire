@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request } from "node:http";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { AgentBudget, CommentStore, Vault, acceptSuggestion, pendingSuggestions, readPolicy, registerAuthor, rejectSuggestion, runAt, spans, writePolicy } from "@quire/bridge";
+import { AgentBudget, CommentStore, type ClaimedSection, Vault, acceptSuggestion, headings, pendingSuggestions, readPolicy, registerAuthor, rejectSuggestion, runAt, spans, writePolicy } from "@quire/bridge";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -13,6 +13,7 @@ import type { ConversationTools } from "../src/conversation-provider.js";
 
 let root: string; let vault: Vault; let tools: ConversationTools;
 let endpoint: ConversationMcp | undefined; let client: Client | undefined;
+let claims: ClaimedSection[] = [];
 let controller: AbortController; let threadId: string;
 const original = "# Report\n\nOriginal passage.\n\n# Locked\nProtected passage.\n";
 beforeEach(async () => {
@@ -24,7 +25,7 @@ beforeEach(async () => {
   registerAuthor(handle.doc, author);
   threadId = new CommentStore(handle.doc).add({ text: handle.text, from: 10, to: 26, body: "Revise", authorId: "human", authorName: "Human" });
   controller = new AbortController();
-  tools = artifactTools(vault, { handle, humanCursors: () => [{ name: "Human", index: 15 }], setAgentPresence: () => {} }, threadId, author, new AgentBudget(readPolicy(handle.doc)), controller.signal);
+  tools = artifactTools(vault, { handle, humanCursors: () => [{ name: "Human", index: 15 }], setAgentPresence: () => {}, claimsAgainst: () => claims }, threadId, author, new AgentBudget(readPolicy(handle.doc)), controller.signal);
   tools.setModel("native-model");
 });
 afterEach(async () => { controller.abort(); await client?.close(); client = undefined; await endpoint?.close(); endpoint = undefined; tools.close(); await vault.close(); await rm(root, { recursive: true, force: true }); });
@@ -59,6 +60,19 @@ it("rejects stale revisions, ambiguous text, locked sections and read-only polic
   writePolicy(vault.getDoc("report.md").doc, { mode: "read-only" });
   expect((await propose(current.revision)).isError).toBe(true);
   expect(pendingSuggestions(vault.getDoc("report.md").text)).toHaveLength(0);
+});
+
+it("keeps to the document's contract and out of sections other agents hold", async () => {
+  const { doc, text } = vault.getDoc("report.md");
+  const current = await read();
+  writePolicy(doc, { onlySections: ["Nowhere"] });
+  expect((await propose(current.revision)).content[0]!.text).toContain('may only change "Nowhere"');
+  writePolicy(doc, { onlySections: [] });
+  const heading = headings(text.toString()).find((h) => h.from < text.toString().indexOf("Original passage."))!.text;
+  claims = [{ heading, name: "Codex", until: Date.now() + 60_000 }];
+  expect((await propose(current.revision)).content[0]!.text).toContain(`Codex is working on "${heading}"`);
+  claims = [];
+  expect((await propose(current.revision)).isError).not.toBe(true);
 });
 
 it("rejects out-of-scope, invalid, expired and resolved-comment calls", async () => {

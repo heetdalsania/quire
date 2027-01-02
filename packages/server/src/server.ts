@@ -42,6 +42,7 @@ import {
 } from "./lockfile.js";
 import { ExecRefused, formatResult, runBlock, supportedLanguages } from "./exec.js";
 import { collectReceipt, renderReceipt } from "./receipt.js";
+import { ClaimError, DEFAULT_MINUTES, MAX_MINUTES, SectionClaims } from "./claims.js";
 import { isLocalOwnerRequest, isRequestAllowed, isSafeDocPath } from "./security.js";
 import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
 import { searchDocuments, searchVault } from "./search.js";
@@ -113,6 +114,7 @@ export class QuireServer {
   private static readonly MAX_EVENT_STREAMS = 64;
   private roomSweep: NodeJS.Timeout | null = null;
   private readonly ledgers = new WeakMap<DocHandle, BudgetLedger>();
+  private readonly claimed = new WeakMap<DocHandle, SectionClaims>();
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
@@ -316,6 +318,14 @@ export class QuireServer {
     return ledger;
   }
 
+  /** Kept per document rather than per path, so a rename does not lose them. */
+  private claims(path: string): SectionClaims {
+    const handle = this.vault.getDoc(path);
+    let claims = this.claimed.get(handle);
+    if (!claims) this.claimed.set(handle, claims = new SectionClaims());
+    return claims;
+  }
+
   /** What agents have used of their budgets, by the name each registered in the document. */
   private agentUsage(path: string): Array<{ name: string | null; inserted: number; deleted: number }> {
     const authors = knownAuthors(this.vault.getDoc(path).doc);
@@ -340,6 +350,7 @@ export class QuireServer {
           this.pendingAgentEdits.set(editedPath, names);
         },
         this.budgets(path),
+        this.claims(path),
       );
       const opened = room;
       opened.onPresenceChange = () => this.schedulePresence();
@@ -588,7 +599,44 @@ export class QuireServer {
 
     if (url.pathname === "/api/presence" && req.method === "GET") {
       res.setHeader("Cache-Control", "no-store");
-      return json({ presence: this.presence(share?.path ?? null) });
+      const claims = Object.fromEntries(visibleFiles().map((path) => [path, this.claims(path).list()] as const).filter(([, held]) => held.length > 0));
+      return json({ presence: this.presence(share?.path ?? null), claims });
+    }
+
+    if (url.pathname === "/api/claims" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!owner && share?.role !== "edit") return json({ error: "An Edit link is required to claim a section" }, 403);
+      try {
+        const input = JSON.parse(await readBody(req, 8192)) as Record<"path" | "heading" | "action" | "agentId" | "name" | "note" | "minutes", unknown>;
+        if (typeof input.path !== "string" || !isSafeDocPath(input.path)) return json({ error: "Invalid document path" }, 400);
+        if (!allows(input.path)) return;
+        if (!this.vault.list().includes(input.path)) return json({ error: "Document not found" }, 404);
+        const said = (value: unknown, most: number): value is string => typeof value === "string" && value.trim() !== "" && value.length <= most && !/[\x00-\x1f]/.test(value);
+        if (!said(input.heading, 500)) return json({ error: "heading must be a heading in the document" }, 400);
+        // The owner may leave the agent out, to end a claim that is in the way.
+        const byOwner = owner && input.agentId === undefined && input.action === "release";
+        if (!byOwner && (!said(input.agentId, 100) || !said(input.name, 80))) return json({ error: "agentId and name are required" }, 400);
+        const claims = this.claims(input.path);
+        const report = (detail: string) => this.activity.record({
+          kind: "claim", path: input.path as string, detail, via: byOwner ? "browser" : "mcp",
+          actor: byOwner ? "" : input.name as string, actorKind: byOwner ? "human" : "agent",
+        });
+        if (input.action === "release") {
+          if (claims.release(input.heading, byOwner ? null : input.agentId as string)) report(`Released "${input.heading}"`);
+        } else if (input.action === "claim") {
+          const minutes = input.minutes ?? DEFAULT_MINUTES;
+          if (!Number.isInteger(minutes) || (minutes as number) < 1 || (minutes as number) > MAX_MINUTES) return json({ error: `minutes must be a whole number from 1 to ${MAX_MINUTES}` }, 400);
+          if (input.note !== undefined && !said(input.note, 200)) return json({ error: "note must be one line of up to 200 characters" }, 400);
+          const claim = claims.claim(this.vault.getDoc(input.path).text.toString(), {
+            agentId: input.agentId as string, name: input.name as string, heading: input.heading, note: input.note as string ?? null, minutes: minutes as number,
+          });
+          report(`Working on "${claim.heading}" for up to ${minutes as number} minutes${claim.note ? `: ${claim.note}` : ""}`);
+        } else return json({ error: "action must be claim or release" }, 400);
+        return json({ claims: claims.list() });
+      } catch (error) {
+        if (error instanceof ClaimError) return json({ error: error.message }, error.status);
+        return json({ error: "Invalid request body" }, 400);
+      }
     }
 
     if (url.pathname === "/api/activity" && req.method === "GET") {
@@ -1206,6 +1254,7 @@ export class QuireServer {
         summary: summarise(handle.doc, handle.text, authors as never),
         policy: readPolicy(handle.doc),
         usage: this.agentUsage(path),
+        claims: this.claims(path).list(),
       });
       return;
     }

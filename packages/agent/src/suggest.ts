@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentBudget, brokenContract, CommentStore, committedText, committedToFull, insertAttributed, isRangeLocked, lockedMessage, proposeDelete, readPolicy, registerAuthor, registerRun, spans, type Author, type DocHandle } from "@quire/bridge";
+import { AgentBudget, brokenClaim, brokenContract, type ClaimedSection, CommentStore, committedText, committedToFull, insertAttributed, isRangeLocked, lockedMessage, proposeDelete, readPolicy, registerAuthor, registerRun, spans, type Author, type DocHandle } from "@quire/bridge";
 
 export interface ToolContext {
   handle: DocHandle;
@@ -11,6 +11,7 @@ export interface ToolContext {
   signal: AbortSignal;
   snapshot: string;
   humanCursors(): Array<{ name: string; index: number }>;
+  claims?(): ClaimedSection[];
 }
 
 function ensureActive(context: ToolContext): void {
@@ -32,7 +33,8 @@ export function suggestEdit(context: ToolContext, from: number, to: number, repl
   const full = handle.text.toString();
   const locked = isRangeLocked(full, policy.lockedSections, fullFrom, fullTo)?.heading;
   // What the document would say if the suggestion were accepted.
-  const broken = locked ? lockedMessage(locked) : brokenContract(full, full.slice(0, fullFrom) + replacement + full.slice(fullTo), policy);
+  const next = full.slice(0, fullFrom) + replacement + full.slice(fullTo);
+  const broken = locked ? lockedMessage(locked) : brokenContract(full, next, policy) ?? brokenClaim(full, next, context.claims?.() ?? []);
   if (broken) throw new Error(broken);
   const existing = spans(handle.text);
   if (existing.some(span => span.suggestDelete && span.from < fullTo && span.to > fullFrom)) throw new Error("This range already has a pending deletion suggestion; wait for human review.");

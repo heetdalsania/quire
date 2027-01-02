@@ -2,9 +2,9 @@
 
 import { KEPT_KINDS, type KeptKind } from "@quire/bridge/facts";
 import { headings } from "@quire/bridge/headings";
-import { type AgentPolicy, headingName } from "@quire/bridge/policy";
+import { type AgentPolicy, headingName, minutesLeft } from "@quire/bridge/policy";
 import { t } from "./i18n.js";
-import { hint, row } from "./menus.js";
+import { heading as title, hint, row } from "./menus.js";
 
 export interface AgentUsage { name: string | null; inserted: number; deleted: number }
 
@@ -172,9 +172,47 @@ export function agentLimits(host: LimitsHost): HTMLElement {
   summary.textContent = t("Let agents change only some sections");
   narrow.append(summary, sectionBoxes({
     legend: "With none ticked, agents may change any section that is not locked.", names: () => policy.onlySections, on: "allow", off: "disallow",
-    ticked: "Agents may change this section, and no section that is not ticked.", unticked: "Section removed from the ones agents may change.",
+    ticked: "Agents may now change only the ticked sections.", unticked: "Section removed from the ones agents may change.",
     within: "Allowed with", none: "This document has no headings to choose.",
   }));
   wrap.append(narrow);
   return wrap;
+}
+
+export interface HeldSection { heading: string; name: string; note: string | null; until: number }
+
+/** Sections agents are working on. Whoever runs Quire can end one; nothing shows when there are none. */
+export function heldSections(
+  slot: HTMLElement,
+  claims: HeldSection[],
+  release: ((heading: string) => Promise<HeldSection[]>) | null,
+  report: (message: string, bad?: boolean) => void,
+): void {
+  slot.replaceChildren();
+  if (claims.length === 0) return;
+  const list = document.createElement("ul");
+  list.className = "held-sections";
+  for (const { heading, name, note, until } of claims) {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = `${name}: ${heading}${note ? ` (${note})` : ""}, ${minutesLeft(until)} ${t("min left")}`;
+    item.append(text);
+    if (release) {
+      const end = document.createElement("button");
+      end.className = "ghost-sm";
+      end.textContent = t("Release");
+      end.setAttribute("aria-label", `${t("Release")} ${heading}`);
+      end.onclick = async () => {
+        try {
+          heldSections(slot, await release(heading), release, report);
+          report(t("Other agents may edit that section again."));
+        } catch (error) {
+          report((error as Error).message, true);
+        }
+      };
+      item.append(end);
+    }
+    list.append(item);
+  }
+  slot.append(document.createElement("hr"), title(t("Agents are working on")), list);
 }

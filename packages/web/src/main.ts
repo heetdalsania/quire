@@ -31,7 +31,7 @@ import {
 import { applyLayout, getLayout, loadLayout, togglePanel, wireResizer } from "./layout.js";
 import { fileTree, matchingFiles, type FileNode } from "./files.js";
 import type { AgentPolicy } from "@quire/bridge/policy";
-import { agentLimits, type AgentUsage } from "./agent-limits.js";
+import { agentLimits, heldSections, type HeldSection, type AgentUsage } from "./agent-limits.js";
 import { closeMenu, heading, hint, menuItem, openMenu, row, segmented, slider } from "./menus.js";
 import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
@@ -1358,9 +1358,14 @@ insightBtn.onclick = () => {
 
     void (async () => {
       try {
-        const { summary, policy, usage } = await api<{ summary: ProvenanceSummary; policy: AgentPolicy; usage: AgentUsage[] }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
+        const { summary, policy, usage, claims } = await api<{ summary: ProvenanceSummary; policy: AgentPolicy; usage: AgentUsage[]; claims: HeldSection[] }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
         slot.replaceChildren();
         renderProvenance(slot, summary);
+
+        const held = document.createElement("div");
+        panel.append(held);
+        heldSections(held, claims, activeShareToken ? null : async (section) =>
+          (await ask<{ claims: HeldSection[] }>("/api/claims", { path: current, heading: section, action: "release" })).claims, toast);
 
         panel.append(document.createElement("hr"), heading("Agent leash"));
         const path = current;

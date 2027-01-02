@@ -99,7 +99,7 @@ export function renderTasks(
 const VERBS: Record<string, string> = {
   edit: "edited", comment: "commented on", joined: "opened", left: "left", refused: "was refused in",
   revert: "reverted agent edits in", restore: "restored agent edits in", task: "updated a task in", external: "changed on disk:", version: "used version history in",
-  deleted: "was deleted:", recovered: "brought back", review: "reviewed", signoff: "signed off",
+  claim: "planned work in", deleted: "was deleted:", recovered: "brought back", review: "reviewed", signoff: "signed off",
 };
 
 export function relativeTime(at: number, now = Date.now()): string {

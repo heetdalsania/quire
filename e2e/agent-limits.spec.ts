@@ -71,7 +71,7 @@ test("a person says what agents may change and must keep", async ({ page }) => {
   await page.getByText("Let agents change only some sections").click();
   const allowed = page.getByRole("group", { name: "With none ticked" });
   await allowed.getByRole("checkbox", { name: "Notes" }).check();
-  await expect(page.locator(".toast")).toContainText("Agents may change this section");
+  await expect(page.locator(".toast")).toContainText("Agents may now change only the ticked sections.");
   await page.screenshot({ path: test.info().outputPath("contract.png") });
   expect(await say("edit_document", { old_text: "Keep this.", new_text: "Changed." })).toBe('Agents may only change "Notes" in this document.');
   expect(await say("edit_document", { old_text: "Open.", new_text: "Run `npm i` 3 times." })).toContain("Applied");
@@ -89,6 +89,21 @@ test("a person says what agents may change and must keep", async ({ page }) => {
   await allowed.getByRole("checkbox", { name: "Notes" }).uncheck();
   await expect(page.locator(".toast")).toContainText("Section removed");
   expect(await say("edit_document", { old_text: "Keep this.", new_text: "Changed." })).toContain("Applied");
+});
+
+test("a person sees what an agent is working on, and can end it", async ({ page }) => {
+  expect(await say("claim_section", { heading: "Rules", note: "Rewording" })).toContain("is yours");
+  const blocked = async () => (await fetch(`${base}/api/claims`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "plan.md", heading: "Rules", action: "claim", agentId: "agent-codex", name: "Codex" }) })).status;
+  expect(await blocked()).toBe(409);
+  await page.goto(`${base}/?doc=plan.md`);
+  await expect(page.locator(".status-text")).toHaveText("live");
+  await page.locator("#insight-btn").click();
+  await expect(page.locator(".held-sections li")).toContainText("Claude: Rules (Rewording), 15 min left");
+  await page.screenshot({ path: test.info().outputPath("claims.png") });
+  await page.getByRole("button", { name: "Release Rules" }).click();
+  await expect(page.locator(".toast")).toContainText("Other agents may edit that section again.");
+  await expect(page.locator(".held-sections")).toHaveCount(0);
+  expect(await blocked()).toBe(200);
 });
 
 test("a message does not take clicks meant for what it covers", async ({ page }) => {
