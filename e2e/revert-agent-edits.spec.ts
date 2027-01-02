@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { insertAttributed, registerAuthor } from "@quire/bridge";
@@ -71,6 +71,47 @@ test("an uncertain save still exposes Restore and says what to check", async ({ 
   // Unlike a toast it stays until the person has dealt with it.
   await page.waitForTimeout(6500);
   await expect(page.locator(".revert-notice")).toBeVisible();
+});
+
+test("a revert and a restore that could not be saved can be saved again from the notice", async ({ page }) => {
+  await openWithAgentText(page, "unsaved.md");
+  const handle = server.vault.getDoc("unsaved.md");
+  const persist = server.vault.persistDocumentNow;
+  let failures = 0;
+  // The disk refuses until the test says otherwise. Everything else is the real host.
+  server.vault.persistDocumentNow = async function (path) {
+    if (path === "unsaved.md" && failures > 0) { failures--; throw new Error("disk unavailable"); }
+    return persist.call(this, path);
+  };
+  const notice = page.locator(".revert-notice");
+  const again = notice.getByRole("button", { name: "Try saving again" });
+  try {
+    failures = 2;
+    await confirmRevert(page);
+    await expect(notice).toContainText("applied but could not be saved");
+    // Still failing: the notice, and the way to try again, come back.
+    await again.click();
+    await expect.poll(() => failures).toBe(0);
+    await expect(again).toBeVisible();
+    insertAttributed(handle.text, handle.text.length, "Written meanwhile.\n", agent);
+    await again.click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator(".cm-content")).toContainText("Written meanwhile.");
+    await expect(page.locator(".revert-history")).toHaveCount(1);
+
+    failures = 1;
+    await page.locator(".revert-history").getByRole("button", { name: "Restore" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: /Your name/ }).fill("Heet");
+    await dialog.getByRole("button", { name: "Restore edits" }).click();
+    await again.click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator(".revert-history")).toContainText("Restored by Heet");
+    expect(handle.getContent().match(/Agent contribution\./g)).toHaveLength(1);
+    expect(await readFile(join(root, "unsaved.md"), "utf8")).toBe(handle.getContent());
+  } finally {
+    server.vault.persistDocumentNow = persist;
+  }
 });
 
 test("a proxy error is reported as unconfirmed, not as a parse failure", async ({ page }) => {

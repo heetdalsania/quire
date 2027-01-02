@@ -136,7 +136,7 @@ export class ArtifactConversations {
   attach(room: AgentRoom): void {
     const path = room.handle.path;
     if (!this.bindings.has(path) || this.rooms.has(path) || this.closed) return;
-    const live: Live = { room, budget: new AgentBudget(readPolicy(room.handle.doc)), store: new CommentStore(room.handle.doc), observe: () => this.schedule(room.handle.path), task: null, controller: null, approval: null, stopping: false };
+    const live: Live = { room, budget: room.budgetFor?.(this.bindings.get(path)!.authorId) ?? new AgentBudget(readPolicy(room.handle.doc)), store: new CommentStore(room.handle.doc), observe: () => this.schedule(room.handle.path), task: null, controller: null, approval: null, stopping: false };
     this.rooms.set(path, live);
     registerAuthor(room.handle.doc, authorFor(this.bindings.get(path)!));
     live.store.yarray.observeDeep(live.observe);

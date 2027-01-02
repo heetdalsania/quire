@@ -26,6 +26,10 @@
       "types": "./dist/src/policy.d.ts",
       "default": "./dist/src/policy.js"
     },
+    "./headings": {
+      "types": "./dist/src/headings.d.ts",
+      "default": "./dist/src/headings.js"
+    },
     "./replay": {
       "types": "./dist/src/replay.d.ts",
       "default": "./dist/src/replay.js"

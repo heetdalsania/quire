@@ -10,7 +10,7 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { AgentBudget, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { type AgentBudget, BudgetLedger, brokenLimit, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -74,7 +74,7 @@ export class Room {
   private readonly ownedClients = new Map<WebSocket, Set<number>>();
   /** Role each socket connected with. View links are enforced here, not in the UI. */
   private readonly roles = new Map<WebSocket, "view" | "comment" | "edit">();
-  /** Sockets that identified themselves as agents, with their spend so far. */
+  /** The budget each agent connection draws on. It belongs to the agent, not the connection. */
   private readonly budgets = new Map<WebSocket, AgentBudget>();
 
   constructor(
@@ -82,6 +82,7 @@ export class Room {
     private readonly epoch: string,
     private readonly appendOnlyLog = false,
     private readonly onAgentEdit?: (path: string, name: string, before: string, after: string) => void,
+    private readonly ledger = new BudgetLedger(),
   ) {
     this.awareness = new Awareness(handle.doc);
     this.awareness.setLocalState(null);
@@ -182,6 +183,11 @@ export class Room {
     this.onActivity({ kind: "refused", ...this.speaker(socket), detail: message });
   }
 
+  /** The host's own agents draw on the same budgets as agents that connect. */
+  budgetFor(agentId: string): AgentBudget {
+    return this.ledger.budgetFor(agentId);
+  }
+
   setAgentPresence(name: string | null): void {
     this.awareness.setLocalState(name ? { user: { name, kind: "agent", color: "var(--agent)" } } : null);
   }
@@ -199,13 +205,13 @@ export class Room {
     return cursors;
   }
 
-  add(socket: WebSocket, role: "view" | "comment" | "edit" = "edit", isAgent = false): void {
+  add(socket: WebSocket, role: "view" | "comment" | "edit" = "edit", isAgent = false, agentId: string | null = null): void {
     this.sockets.add(socket);
     this.ownedClients.set(socket, new Set());
     this.roles.set(socket, role);
     // Agents get a leash. Humans do not: a person deleting a lot of text meant to.
     if (isAgent) {
-      this.budgets.set(socket, new AgentBudget(readPolicy(this.handle.doc)));
+      this.budgets.set(socket, this.ledger.budgetFor(agentId));
       this.agentSockets.add(socket);
     }
 
@@ -286,6 +292,11 @@ export class Room {
               this.refuse(socket, crowded);
               return;
             }
+            const broken = this.breaksLimit(message);
+            if (broken) {
+              this.refuse(socket, broken);
+              return;
+            }
             const verdict = this.admitAgentUpdate(socket, budget, message);
             if (!verdict.allowed) {
               // Tell the agent why, so it can fall back to proposing rather than
@@ -361,6 +372,19 @@ export class Room {
     } catch {
       // Unreadable is not admitted: the policy is the one thing an agent must not get round.
       return "An agent cannot relax its own limits. A person can change them in the Insight panel.";
+    }
+  }
+
+  /** Propose mode and locked sections, checked here so they hold for any client. */
+  private breaksLimit(message: Uint8Array): string | null {
+    try {
+      const decoder = decoding.createDecoder(message);
+      decoding.readVarUint(decoder);
+      const syncType = decoding.readVarUint(decoder);
+      if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return null;
+      return brokenLimit(this.handle.doc, decoding.readVarUint8Array(decoder));
+    } catch {
+      return "This edit could not be read, so it was not applied.";
     }
   }
 
@@ -459,7 +483,7 @@ export class Room {
       decoding.readVarUint(peek); // MSG_SYNC
       const syncType = decoding.readVarUint(peek);
       if (syncType !== SYNC_STEP_2 && syncType !== SYNC_UPDATE) return { allowed: true };
-      return budget.admit(measureUpdate(decoding.readVarUint8Array(peek)));
+      return budget.admit(measureUpdate(decoding.readVarUint8Array(peek), this.handle.doc));
     } catch {
       return { allowed: false, reason: "Malformed update" };
     }

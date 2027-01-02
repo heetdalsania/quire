@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import { committedText } from "./attribution.js";
+import { headingLines, headings } from "./headings.js";
 
 /**
  * Agent leashes.
@@ -24,12 +26,13 @@ export type AgentMode =
 
 export interface AgentPolicy {
   mode: AgentMode;
-  /** Characters an agent may insert in one session. */
+  /** Characters one agent may insert before a person has to step in. See BudgetLedger. */
   maxInserts: number;
-  /** Characters an agent may delete in one session. */
+  /** Characters one agent may delete before a person has to step in. */
   maxDeletes: number;
   /**
-   * Headings whose sections agents must not touch, matched on heading text.
+   * Headings whose sections agents must not touch, matched on heading text. A section
+   * includes the smaller headings under it.
    * Empty means no locked sections.
    */
   lockedSections: string[];
@@ -52,19 +55,34 @@ export const DEFAULT_POLICY: AgentPolicy = {
   maxOpenComments: 10,
 };
 
+const STRICTNESS: Record<AgentMode, number> = { edit: 0, propose: 1, "read-only": 2 };
+
+export const isAgentMode = (value: unknown): value is AgentMode => typeof value === "string" && Object.hasOwn(STRICTNESS, value);
+
+/**
+ * The document's policy, with anything unusable replaced by something safe.
+ *
+ * Any client can write this map, and a value that is not understood must not count as
+ * permission: compared with a budget, a word or NaN would never be exceeded. A mode nobody
+ * knows is read-only, and a number that is not a whole one is the default.
+ */
 export function readPolicy(doc: Y.Doc): AgentPolicy {
   const stored = doc.getMap<unknown>(POLICY_KEY);
-  if (stored.size === 0) return { ...DEFAULT_POLICY };
+  const count = (key: "maxInserts" | "maxDeletes" | "maxOpenComments"): number => {
+    const value = stored.get(key);
+    return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : DEFAULT_POLICY[key];
+  };
+  const mode = stored.get("mode") ?? DEFAULT_POLICY.mode;
+  const locked = stored.get("lockedSections");
   return {
-    mode: (stored.get("mode") as AgentMode) ?? DEFAULT_POLICY.mode,
-    maxInserts: (stored.get("maxInserts") as number) ?? DEFAULT_POLICY.maxInserts,
-    maxDeletes: (stored.get("maxDeletes") as number) ?? DEFAULT_POLICY.maxDeletes,
-    lockedSections: (stored.get("lockedSections") as string[]) ?? [],
-    maxOpenComments: (stored.get("maxOpenComments") as number) ?? DEFAULT_POLICY.maxOpenComments,
+    mode: isAgentMode(mode) ? mode : "read-only",
+    maxInserts: count("maxInserts"),
+    maxDeletes: count("maxDeletes"),
+    lockedSections: Array.isArray(locked) ? locked.filter((s): s is string => typeof s === "string") : [],
+    maxOpenComments: count("maxOpenComments"),
   };
 }
 
-const STRICTNESS: Record<AgentMode, number> = { edit: 0, propose: 1, "read-only": 2 };
 /** 0 means no limit, so it is the loosest value rather than the tightest. */
 const limitOf = (n: number): number => (n > 0 ? n : Number.POSITIVE_INFINITY);
 
@@ -110,25 +128,30 @@ export interface UpdateShape {
  * from the delete set, which records ranges of clocks rather than characters -- close
  * enough to a character count for budgeting, and it errs high, which is the safe
  * direction for a limit.
+ *
+ * Given the document, only what is new to it counts. A client that reconnects resends every
+ * deletion it knows of, and paying for those again would use up a budget by reconnecting.
  */
-export function measureUpdate(update: Uint8Array): UpdateShape {
+export function measureUpdate(update: Uint8Array, doc?: Y.Doc): UpdateShape {
   let inserted = 0;
   let deleted = 0;
   try {
     const decoded = Y.decodeUpdate(update);
     for (const struct of decoded.structs) {
       const content = (struct as { content?: { str?: string; getLength?: () => number } }).content;
-      if (typeof content?.str === "string") inserted += content.str.length;
+      if (typeof content?.str !== "string") continue;
+      const known = doc ? Y.getState(doc.store, struct.id.client) - struct.id.clock : 0;
+      inserted += Math.max(0, content.str.length - Math.max(0, known));
     }
     // ds.clients is a Map keyed by client id, not a plain object -- Object.values on it
     // silently yields nothing, which reads as "no deletions" and disables the budget.
     const clients = decoded.ds.clients as unknown as
-      | Map<number, Array<{ len: number }>>
-      | Record<string, Array<{ len: number }>>;
-    const buckets =
-      clients instanceof Map ? [...clients.values()] : Object.values(clients ?? {});
-    for (const ranges of buckets) {
-      for (const range of ranges) deleted += range.len;
+      | Map<number, Array<{ clock: number; len: number }>>
+      | Record<string, Array<{ clock: number; len: number }>>;
+    const buckets: Array<[number, Array<{ clock: number; len: number }>]> =
+      clients instanceof Map ? [...clients.entries()] : Object.entries(clients ?? {}).map(([k, v]) => [Number(k), v]);
+    for (const [client, ranges] of buckets) {
+      for (const range of ranges) deleted += doc ? notYetDeleted(doc, client, range) : range.len;
     }
   } catch {
     // Undecodable updates are rejected elsewhere; report nothing rather than guessing.
@@ -136,7 +159,21 @@ export function measureUpdate(update: Uint8Array): UpdateShape {
   return { inserted, deleted };
 }
 
-/** Running totals for one agent connection. */
+/** How much of a range of clocks the document still has, counting what it has never seen. */
+function notYetDeleted(doc: Y.Doc, client: number, range: { clock: number; len: number }): number {
+  const end = range.clock + range.len;
+  let live = 0;
+  for (let clock = range.clock; clock < end; ) {
+    const found = structAt(doc, client, clock);
+    if (!found) return live + end - clock;
+    const next = Math.min(end, found.id.clock + Math.max(1, found.length));
+    if (!found.deleted) live += next - clock;
+    clock = next;
+  }
+  return live;
+}
+
+/** Running totals for one agent on one document. */
 export class AgentBudget {
   private inserted = 0;
   private deleted = 0;
@@ -145,6 +182,12 @@ export class AgentBudget {
 
   update(policy: AgentPolicy): void {
     this.policy = policy;
+  }
+
+  /** Start again from nothing spent. Only ever on a person's say-so. */
+  reset(): void {
+    this.inserted = 0;
+    this.deleted = 0;
   }
 
   get spent(): UpdateShape {
@@ -171,18 +214,57 @@ export class AgentBudget {
     if (this.deleted + shape.deleted > this.policy.maxDeletes) {
       return {
         allowed: false,
-        reason: `Deletion budget exhausted (${this.policy.maxDeletes} characters). A human needs to review before more is removed.`,
+        reason: `Deletion budget exhausted (${this.policy.maxDeletes} characters). A person can raise or reset it in the Insight panel.`,
       };
     }
     if (this.inserted + shape.inserted > this.policy.maxInserts) {
       return {
         allowed: false,
-        reason: `Insertion budget exhausted (${this.policy.maxInserts} characters).`,
+        reason: `Insertion budget exhausted (${this.policy.maxInserts} characters). A person can raise or reset it in the Insight panel.`,
       };
     }
     this.inserted += shape.inserted;
     this.deleted += shape.deleted;
     return { allowed: true };
+  }
+}
+
+/** Agents remembered per document, and the longest id one may give itself. */
+const MAX_AGENTS = 200;
+const MAX_AGENT_ID = 128;
+
+/**
+ * What each agent has spent on one document, for as long as the host runs.
+ *
+ * A budget kept with the connection starts again whenever the agent reconnects, and a refused
+ * agent has to reconnect, so it never really ran out. This outlives connections instead.
+ *
+ * Nothing is ever forgotten to make room, since that would hand an agent over its limit a new
+ * budget. Agents past the limit share one, as do those that do not say who they are.
+ */
+export class BudgetLedger {
+  private readonly agents = new Map<string, AgentBudget>();
+  private readonly shared = new AgentBudget(DEFAULT_POLICY);
+
+  budgetFor(agentId: string | null | undefined): AgentBudget {
+    if (!agentId?.trim() || agentId.length > MAX_AGENT_ID || /[\x00-\x1f\x7f]/.test(agentId)) return this.shared;
+    const known = this.agents.get(agentId);
+    if (known) return known;
+    if (this.agents.size >= MAX_AGENTS) return this.shared;
+    const budget = new AgentBudget(DEFAULT_POLICY);
+    this.agents.set(agentId, budget);
+    return budget;
+  }
+
+  /** What has been used so far. The shared budget has no agent id. */
+  spent(): Array<UpdateShape & { agentId: string | null }> {
+    const all: Array<[string | null, AgentBudget]> = [...this.agents, [null, this.shared]];
+    return all.map(([agentId, budget]) => ({ agentId, ...budget.spent })).filter((s) => s.inserted > 0 || s.deleted > 0);
+  }
+
+  /** Give every agent a new budget. Emptied in place, because open connections hold them. */
+  reset(): void {
+    for (const budget of [...this.agents.values(), this.shared]) budget.reset();
   }
 }
 
@@ -192,29 +274,35 @@ export interface Section {
   to: number;
 }
 
-/** Split a Markdown document into heading-delimited sections. */
+/** Split a Markdown document at every heading, so each stretch of text is in one section. */
 export function sections(markdown: string): Section[] {
-  const out: Section[] = [];
-  const pattern = /^(#{1,6})\s+(.+)$/gm;
-  const found: Array<{ heading: string; start: number }> = [];
-  for (const match of markdown.matchAll(pattern)) {
-    found.push({ heading: match[2]!.trim(), start: match.index ?? 0 });
-  }
-  for (let i = 0; i < found.length; i++) {
-    out.push({
-      heading: found[i]!.heading,
-      from: found[i]!.start,
-      to: found[i + 1]?.start ?? markdown.length,
-    });
-  }
-  return out;
+  const found = headings(markdown);
+  return found.map(({ text, from }, i) => ({ heading: text, from, to: found[i + 1]?.from ?? markdown.length }));
 }
 
-/** Character ranges an agent must not touch, given the document's locked headings. */
+/** Headings are matched on their words, not on case, emphasis or closing marks. */
+export const headingName = (heading: string): string =>
+  heading.replace(/[ \t]+#+[ \t]*$/, "").replace(/[*_`]/g, "").trim().toLowerCase();
+
+/**
+ * Character ranges an agent must not touch, given the document's locked headings.
+ *
+ * A locked section runs to the next heading of the same or a higher level, so what is nested
+ * in it is locked too, and a `# comment` in a code block does not end it.
+ *
+ * A locked heading counts even when it is inside a code block. Someone typing the opening
+ * marks of a block above it would otherwise unlock everything below until they typed the
+ * closing ones.
+ */
 export function lockedRanges(markdown: string, locked: string[]): Section[] {
   if (locked.length === 0) return [];
-  const wanted = new Set(locked.map((h) => h.trim().toLowerCase()));
-  return sections(markdown).filter((s) => wanted.has(s.heading.toLowerCase()));
+  const wanted = new Set(locked.map(headingName));
+  const lines = headingLines(markdown);
+  return lines.filter((h) => wanted.has(headingName(h.text))).map(({ text, from, level }) => ({
+    heading: text,
+    from,
+    to: lines.find((h) => h.real && h.from > from && h.level <= level)?.from ?? markdown.length,
+  }));
 }
 
 export function isRangeLocked(
@@ -224,6 +312,106 @@ export function isRangeLocked(
   to: number,
 ): Section | null {
   return lockedRanges(markdown, locked).find((s) => from < s.to && to > s.from) ?? null;
+}
+
+export const lockedMessage = (heading: string): string => `"${heading}" is locked against agent edits in this document.`;
+
+interface Chunk {
+  text: string;
+  /** Everything else recorded on this stretch, in one comparable string. */
+  marks: string;
+}
+
+/** A document as stretches of text with their marks; neighbours that match are joined. */
+function chunksOf(text: Y.Text): Chunk[] {
+  const out: Chunk[] = [];
+  for (const op of text.toDelta() as Array<{ insert?: unknown; attributes?: Record<string, unknown> }>) {
+    if (typeof op.insert !== "string" || op.insert.length === 0) continue;
+    const marks = JSON.stringify(Object.entries(op.attributes ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const last = out.at(-1);
+    if (last?.marks === marks) last.text += op.insert;
+    else out.push({ text: op.insert, marks });
+  }
+  return out;
+}
+
+/** Each locked section's heading, with its content in a form that can be compared. */
+function lockedContents(chunks: Chunk[], locked: string[]): Array<{ heading: string; content: string }> {
+  return lockedRanges(chunks.map((c) => c.text).join(""), locked).map(({ heading, from, to }) => {
+    const inside: Chunk[] = [];
+    let at = 0;
+    for (const chunk of chunks) {
+      const text = chunk.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+      if (text) inside.push({ text, marks: chunk.marks });
+      at += chunk.text.length;
+    }
+    return { heading, content: JSON.stringify(inside) };
+  });
+}
+
+/**
+ * The first locked section that is not the same afterwards, or null when all of them are.
+ *
+ * Text that ends up inside a section counts as changing it, wherever it was typed. Losing the
+ * heading counts too, since the heading is what the lock is attached to. Given live text, the
+ * marks are compared as well: a proposed deletion changes a section without changing its words.
+ */
+export function changedLockedSection(before: Y.Text | string, after: Y.Text | string, locked: string[]): string | null {
+  if (locked.length === 0) return null;
+  const read = (text: Y.Text | string) => lockedContents(typeof text === "string" ? [{ text, marks: "" }] : chunksOf(text), locked);
+  const now = read(after);
+  let next = 0;
+  for (const section of read(before)) {
+    while (next < now.length && now[next]!.content !== section.content) next++;
+    if (next === now.length) return section.heading;
+    next++;
+  }
+  return null;
+}
+
+/**
+ * Why a document in propose mode, or with locked sections, must refuse this agent update.
+ *
+ * The update is tried on a copy and judged by what it did, so it does not matter which tool
+ * or client produced it. Null means it may be applied.
+ */
+export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
+  const policy = readPolicy(doc);
+  // Read-only refuses everything elsewhere, and an ordinary document should not pay for a copy.
+  if (policy.mode === "read-only" || (policy.mode === "edit" && policy.lockedSections.length === 0)) return null;
+  const copy = new Y.Doc();
+  try {
+    // This carries updates still waiting for an earlier one, so completing them is judged too.
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(copy, update);
+    if (isIncomplete(update, copy)) return "This edit builds on one the document does not have. Read the document again before retrying.";
+    const before = doc.getText("content");
+    const after = copy.getText("content");
+    if (policy.mode !== "edit" && committedText(after) !== committedText(before)) {
+      return "Agents can only propose changes to this document. Send the edit as a suggestion for a person to accept.";
+    }
+    const changed = changedLockedSection(before, after, policy.lockedSections);
+    return changed === null ? null : lockedMessage(changed);
+  } catch {
+    return "This edit could not be read, so it was not applied.";
+  } finally {
+    copy.destroy();
+  }
+}
+
+/**
+ * Whether part of an update is still waiting after being applied.
+ *
+ * Yjs keeps such a part and applies it once whatever it depends on arrives, which may be
+ * someone else's edit. Nobody would be checking it by then.
+ */
+function isIncomplete(update: Uint8Array, applied: Y.Doc): boolean {
+  const decoded = Y.decodeUpdate(update);
+  if (decoded.structs.some((s) => s.id.clock + s.length > Y.getState(applied.store, s.id.client))) return true;
+  for (const [client, ranges] of decoded.ds.clients) {
+    if (ranges.some((r) => r.clock + r.len > Y.getState(applied.store, client))) return true;
+  }
+  return false;
 }
 
 /**
@@ -291,6 +479,7 @@ export const UNKNOWN_TARGET = "?";
 interface StructLike {
   id: { client: number; clock: number };
   length: number;
+  deleted?: boolean;
   parent?: unknown;
   origin?: { client: number; clock: number } | null;
   rightOrigin?: { client: number; clock: number } | null;
