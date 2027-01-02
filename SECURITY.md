@@ -64,13 +64,29 @@ role. Treat the link as the lock and the leash as a separate damage limit.
 
 A connection that declares itself an agent may tighten the leash but not relax it: the host
 refuses an agent's change to the mode, budgets, open comment limit or locked sections that would
-loosen any of them. Before 0.1.0-beta.7 only Quire's own MCP tool checked the mode, and an agent
-could raise its budgets, which let one that ran out of budget carry on.
+loosen any of them.
 
 Budgets are counted by the host, per agent and per document, until Quire restarts or a person
-resets them, so an agent that reconnects after a refusal does not get a new one. The agent says which agent it is. One that
-changes its id gets another budget, and agents that send no id share one: this stops an agent that
-is running away, not one that is trying to get round it.
+resets them, so an agent that reconnects after a refusal does not get a new one. The agent says
+which agent it is. One that changes its id gets another budget, and agents that send no id share
+one: this stops an agent that is running away, not one that is trying to get round it.
+
+[How agent limits work](https://github.com/heetdalsania/quire/blob/main/docs/agent-limits.md) lists
+every rule, where it is enforced and the test that proves it.
+
+### Limits that did not hold in 0.1.0-beta.1 to 0.1.0-beta.6
+
+These versions described the limits above as enforced by the server, but parts were not. All are
+fixed in the next release. Read-only mode did hold, so use it until you update if a document must
+not change.
+
+- **Propose-only** was checked only by the MCP `edit_document` tool. `append_document`, any other
+  agent client, and `set_task` in beta.6, wrote straight to the file.
+- **Locked sections** were checked only by `edit_document` too, and ended at the next heading of any
+  level or at a `# comment` in a code block.
+- **Budgets** started again with each connection. An agent client other than Quire's own could also
+  raise them, or switch a propose-only document back to edit.
+- **A refused replacement** through `edit_document` could still delete the text it was replacing.
 
 ## Where collaboration state lives
 
@@ -97,8 +113,11 @@ An approval records the text that was approved in the document's collaboration s
 text stays in `.quire/state/` after the document changes. Approvals are self-reported, and anyone
 with comment or edit access can add or withdraw one. Connections that declare themselves agents
 cannot sign off; as with the leash, that holds for agents that declare themselves, not for a
-holder of the link who does not. The same goes for agent edits to an approved document
-becoming suggestions.
+holder of the link who does not.
+
+An agent's edit to an approved document becomes a suggestion because Quire's MCP tools make it one.
+The host does not refuse a direct edit from another agent client; set the document to propose-only
+if it must.
 
 ## Exporting a vault
 
@@ -131,7 +150,7 @@ This listener is separate from the vault MCP endpoint and does not broaden a vau
 Approval/Disconnect controls are local-only; approvals are single-use, never global.
 
 **Native filesystem and shell tools retain their existing permissions.** The
-artifact tools enforce locks, budgets, attribution, and suggestion review, but do
+artifact tools enforce locks, budgets, read-only mode, attribution, and suggestion review, but do
 not sandbox Codex's other tools. Native writes can bypass review and merge as
 ordinary disk changes. Restrict Codex's own permissions and trust vault commenters,
 whose comments can trigger agent actions. Native model calls use the existing

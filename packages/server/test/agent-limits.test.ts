@@ -158,6 +158,20 @@ async function asAgent(act: (agent: Awaited<ReturnType<typeof connect>>) => void
   return agent.notices;
 }
 
+it("takes no edit, suggestion or comment from an agent in read-only mode", async () => {
+  writePolicy(host().doc, { mode: "read-only" });
+  const readOnly = "This document is read-only for agents.";
+  for (const act of [
+    (a) => insertAttributed(a.text, 0, "RAW ", claude),
+    (a) => insertAttributed(a.text, 0, "RAW ", claude, { suggestion: "s_0" }),
+    (a) => { a.comments.add({ text: a.text, from: 0, to: 6, body: "Hm", authorId: claude.id, authorName: claude.name }); },
+  ] satisfies Array<(a: Awaited<ReturnType<typeof connect>>) => void>) {
+    expect(new Set(await asAgent(act))).toEqual(new Set([readOnly]));
+  }
+  expect(host().text.toString()).toBe(TEXT);
+  expect(hostComments()).toEqual([]);
+});
+
 it("takes only suggestions in propose mode, whatever client sent the edit", async () => {
   writePolicy(host().doc, { mode: "propose" });
   expect(await asAgent((a) => insertAttributed(a.text, 0, "RAW ", claude))).toEqual([onlyPropose]);
