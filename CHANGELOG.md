@@ -9,6 +9,8 @@
 - Agents can claim a section while they work on it, with `claim_section` and `release_section`. The
   host keeps other agents out until it is released or runs out, people can always edit, and the
   Insight panel shows who has what.
+- `quire --check-tests` finds the tests that documents name as proof and fails when one is missing. With
+  `--results` and a JUnit XML file it also says which failed, were skipped or did not run.
 - **Export > Signed record** downloads who wrote a document and who approved it, signed by the host, and
   `quire --verify record.json document.md` checks it against the text without a running host. The
   private key stays in `.quire/keys/`, which git ignores.
