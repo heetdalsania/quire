@@ -190,6 +190,14 @@ and answers each in the thread, or proposes new wording as a suggestion. The fir
 a comment given to any agent takes it over, so two agents do not do the same work. An agent can
 resolve a comment only if it was given that comment or wrote it.
 
+**Memory agents share.** An agent calls `remember` to suggest one line for `MEMORY.md`, with where it
+came from and, if it will stop being true, `until:` and a last day. You accept or reject it like any
+suggestion, and any agent's `recall` returns only what was accepted and has not ended. `remember`
+sets the document to **Propose**, so an agent cannot add a line without you. If you set it back to
+**Edit**, `recall` says the lines may not have been approved. Approval is a person's judgement that a
+line is right: Quire does not check it, and a program that changes the file outside Quire is not
+asked.
+
 To have an agent pick work up as you hand it out, ask it to call `wait_for_work` and to call it again
 after each piece of work. It returns when there is a new comment, reply or task for that agent. The
 agent is running for as long as it waits, so its own usage limits still apply.

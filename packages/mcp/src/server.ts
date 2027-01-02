@@ -33,6 +33,7 @@ import {
   summarise,
   writePolicy,
 } from "@quire/bridge";
+import { matching, MEMORY_FILE, MEMORY_HEADING, memoryLine, sameFact, withoutEnded } from "./memory.js";
 import { AgentSession } from "./session.js";
 
 export interface McpOptions {
@@ -617,6 +618,78 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
+
+  const localDay = (): string => {
+    const now = new Date();
+    return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  };
+
+  server.registerTool(
+    "remember",
+    {
+      title: "Suggest something to remember",
+      description:
+        "Suggest one fact, decision or preference for later sessions and other agents to rely on. It is " +
+        "a suggestion: nobody gets it back from recall until a person accepts it. Say where it came " +
+        "from, and give a last day if it will stop being true.",
+      inputSchema: {
+        text: z.string().max(500).describe("One line that makes sense on its own."),
+        source: z.string().max(200).optional().describe("Where this is from: a document, a person, a link."),
+        until: z.string().optional().describe("The last day it holds, as YYYY-MM-DD."),
+        path: z.string().optional().describe(`The document to suggest it in. ${MEMORY_FILE} by default.`),
+      },
+    },
+    guard(async ({ text, source, until, path = MEMORY_FILE }: { text: string; source?: string | undefined; until?: string | undefined; path?: string | undefined }) => {
+      const line = memoryLine(text, source, until, localDay());
+      const isNew = path === MEMORY_FILE && !(await listFiles()).includes(path);
+      const session = await join(path, !isNew);
+      if (isNew && session.text.length === 0) insertAttributed(session.text, 0, MEMORY_HEADING, author);
+      const fact = sameFact(line);
+      const has = (markdown: string) => markdown.split("\n").some((l) => sameFact(l) === fact);
+      if (has(committedText(session.text))) return ok(`That is already remembered in ${path}.`);
+      if (has(session.text.toString())) return ok(`That is already waiting for a person to accept it in ${path}.`);
+      // Otherwise an agent could write a line in directly, and nothing could tell it from an approved one.
+      if (readPolicy(session.doc).mode === "edit") writePolicy(session.doc, { mode: "propose" });
+      const at = session.text.length;
+      const gap = at > 0 && !session.text.toString().endsWith("\n") ? "\n" : "";
+      const how = howToWrite(session, { from: at, to: at, text: gap + line, suggest: true });
+      if (how.refused !== null) return fail(how.refused);
+      atomically(session, () => {
+        const run = session.beginRun("remember", source ?? null, model);
+        insertAttributed(session.text, at, gap + line, author, { suggestion: how.suggestion, run });
+      });
+      await session.settle();
+      const refused = await refusals(session);
+      if (refused) return fail(refused);
+      return ok(`Suggested in ${path}, and waiting for a person to accept it. Until then recall does not return it.`);
+    }),
+  );
+
+  server.registerTool(
+    "recall",
+    {
+      title: "Recall what is remembered",
+      description:
+        "Read what people have approved for agents to rely on. Leaves out suggestions nobody has " +
+        "accepted and lines whose last day has passed. Call this at the start of a piece of work.",
+      inputSchema: {
+        query: z.string().optional().describe("Return only what contains all of these words."),
+        path: z.string().optional().describe(`${MEMORY_FILE} by default.`),
+      },
+    },
+    guard(async ({ query, path = MEMORY_FILE }: { query?: string | undefined; path?: string | undefined }) => {
+      if (path === MEMORY_FILE && !(await listFiles()).includes(path)) return ok("Nothing is remembered yet. Suggest something with remember.");
+      const session = await join(path);
+      const current = withoutEnded(committedText(session.text), localDay());
+      const waiting = pendingSuggestions(session.text).length;
+      const notes = [
+        waiting ? `(${waiting} ${waiting === 1 ? "suggestion is" : "suggestions are"} waiting for a person in ${path}.)` : "",
+        readPolicy(session.doc).mode === "edit" ? `(Agents can edit ${path} directly, so these lines may not have been approved by a person.)` : "",
+      ].filter(Boolean);
+      const found = query?.trim() ? matching(current, query).join("\n") || "Nothing remembered matches that." : current.trimEnd();
+      return ok([found, ...notes].join("\n\n"));
+    }),
+  );
 
   server.registerTool(
     "document_provenance",
