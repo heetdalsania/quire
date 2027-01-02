@@ -21,6 +21,10 @@ export function downloadMarkdown(path: string, text: string): void {
   download(new Blob([text], { type: "text/markdown;charset=utf-8" }), `${baseName(path)}.md`);
 }
 
+export function downloadJson(path: string, kind: string, value: unknown): void {
+  download(new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: "application/json" }), `${baseName(path)}-${kind}.json`);
+}
+
 export function downloadText(path: string, text: string): void {
   // Strip the lightest markdown scaffolding so the result reads as plain prose.
   const plain = text

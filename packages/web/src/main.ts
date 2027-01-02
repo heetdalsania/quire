@@ -22,7 +22,7 @@ import { type Registry, type RegistryEntry, renderGallery } from "./discover.js"
 import {
   copyRichText,
   copyToClipboard,
-  downloadHtml,
+  downloadHtml, downloadJson,
   downloadVault,
   downloadMarkdown,
   downloadText,
@@ -2200,10 +2200,23 @@ exportBtn.onclick = () => {
         // Opened rather than downloaded: the point is that it is a link.
         window.open(withShare(`/api/receipt?doc=${encodeURIComponent(path)}`), "_blank", "noopener");
       }),
+      menuItem("Signed record", ".json others can check", () => void saveJson("/api/record", path, "record")),
+      menuItem("Agent Trace", ".json for other tools", () => void saveJson("/api/trace", path, "trace")),
     );
   });
 };
 
+
+async function saveJson(endpoint: string, path: string, kind: string): Promise<void> {
+  try {
+    const res = await fetch(withShare(`${endpoint}?doc=${encodeURIComponent(path)}`));
+    const body = await res.json() as { error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Quire responded ${res.status}`);
+    downloadJson(path, kind, body);
+  } catch (error) {
+    toast((error as Error).message, true);
+  }
+}
 
 /**
  * Direct peer editing. Signalling is a copy-paste, because a signalling server is exactly

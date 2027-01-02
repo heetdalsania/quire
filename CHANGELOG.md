@@ -9,6 +9,11 @@
 - Agents can claim a section while they work on it, with `claim_section` and `release_section`. The
   host keeps other agents out until it is released or runs out, people can always edit, and the
   Insight panel shows who has what.
+- **Export > Signed record** downloads who wrote a document and who approved it, signed by the host, and
+  `quire --verify record.json document.md` checks it against the text without a running host. The
+  private key stays in `.quire/keys/`, which git ignores.
+- **Export > Agent Trace** downloads which lines people and agents wrote, in the
+  [Agent Trace](https://agent-trace.dev) 0.1.0 draft format.
 - Memory that people approve. `remember` suggests a line for `MEMORY.md`, or another document, with its
   source and an optional last day. `recall` returns only accepted lines that have not ended.
 - `wait_for_work` lets an agent wait until someone assigns it a comment, replies to one or gives it a

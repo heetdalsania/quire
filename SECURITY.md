@@ -107,6 +107,18 @@ history to the folder you name, with owner-only permissions where the disk suppo
 can read them after that is up to that disk or sync service. Removing text from the vault does
 not remove it from backups already made.
 
+## Signed records
+
+**Export > Signed record** is signed with an Ed25519 key that Quire makes the first time it is asked
+for one. The private key is in `.quire/keys/`, readable only by you on POSIX, with a nested
+`.gitignore`, and backups leave it out. Anyone who can read that file can sign as your host.
+
+A valid signature shows that the record came from whoever holds the key and has not been altered,
+and the digest in it shows which text it is about. Anyone can make a key, so compare its fingerprint
+with one you were given another way. The record does not prove who someone is, when something
+happened, or that the host was honest. Anyone with a link to a document can download its record,
+which holds the names, shares and approvals that the link already shows.
+
 ## Sign-off
 
 An approval records the text that was approved in the document's collaboration state, so that
