@@ -216,7 +216,8 @@ plan; that is separate from Quire, which remains free and local.
 Tools include `list_documents`, `read_document`, `edit_document` (with `suggest`), `append_document`,
 `list_suggestions`, `list_comments`, `add_comment`, `search_vault`, and for teams `list_tasks`,
 `set_task`, `list_activity` and `who_is_here`. Agents working side by side use `claim_section` and
-`release_section`, and `wait_for_work` holds one until it is given something. Feedback goes through `list_assignments`,
+`release_section`, and `wait_for_work` holds one until it is given something. `remember` suggests a line for
+`MEMORY.md` and `recall` returns the lines a person accepted. Feedback goes through `list_assignments`,
 `reply_to_comment` and `answer_assignment`, `check_signoff` says whether a document is still
 what a person approved, and `check_instructions` checks `AGENTS.md` and `CLAUDE.md`. An agent asked to "pick up anything assigned to
 @Claude" can find those checkboxes, do the work, and tick them as itself.

@@ -9,6 +9,8 @@
 - Agents can claim a section while they work on it, with `claim_section` and `release_section`. The
   host keeps other agents out until it is released or runs out, people can always edit, and the
   Insight panel shows who has what.
+- Memory that people approve. `remember` suggests a line for `MEMORY.md`, or another document, with its
+  source and an optional last day. `recall` returns only accepted lines that have not ended.
 - `wait_for_work` lets an agent wait until someone assigns it a comment, replies to one or gives it a
   task, instead of being told to look. It works with any MCP client.
 - `edit_document` tells an agent when the section it changed is no longer as it last read it.
