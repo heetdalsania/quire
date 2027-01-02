@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { QuireServer } from "@quire/server";
+import { checkTests } from "./check-tests.js";
 import { readQuickTunnelHost } from "./quick-tunnel-host.js";
 import { verifyRecord } from "./verify-record.js";
 
@@ -30,6 +31,12 @@ if (args[0] === "--verify") {
   const key = args.indexOf("--key");
   const files = args.slice(1).filter((_, i) => key === -1 || (i + 1 !== key && i + 1 !== key + 1));
   process.exit(verifyRecord(files[0], files[1], key === -1 ? null : args[key + 1]));
+}
+
+if (args[0] === "--check-tests") {
+  const results = args.indexOf("--results");
+  const folder = args.slice(1).find((a, i) => !a.startsWith("--") && (results === -1 || i + 1 !== results + 1));
+  process.exit(await checkTests(folder, results === -1 ? null : args[results + 1]));
 }
 
 if (args.includes("--help") || args.includes("-h")) {
@@ -59,6 +66,9 @@ if (args.includes("--help") || args.includes("-h")) {
     --verify <record.json> [document.md] [--key <fingerprint>]
                           Check a signed record, and that the document is the one it is
                           about. Reads those files and nothing else.
+    --check-tests [folder] [--results <junit.xml>]
+                          Find the tests that documents name as proof, and fail if one is
+                          missing or, given results, did not pass. Runs nothing.
     --git                 Opt in to periodic git snapshots of Markdown changed by Quire
     --no-discover         Disable the Discover tab (no outbound requests at all)
     --no-search           Keep the curated index, but disable live GitHub search

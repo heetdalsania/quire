@@ -7,3 +7,4 @@ export { type Claim, SectionClaims } from "./claims.js";
 export { type WorkItem } from "./work.js";
 export { checkRecord, type DocumentRecord, keyFingerprint, type RecordCheck, type SignedRecord } from "./record.js";
 export { type AgentTrace, agentTrace } from "./trace.js";
+export { type CheckedLink, checkSpecLinks, findSpecLinks, readResults, type SpecLink, type TestResult } from "./spec-links.js";

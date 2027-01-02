@@ -64,6 +64,8 @@ reply tells the agent to read the document again.
 
 ## The rules
 
+Each rule names the test that proves it. `quire --check-tests .` fails if one of them is gone.
+
 | Rule | Enforced by | Proved by |
 |---|---|---|
 | Read-only: agents change nothing | Host | `packages/server/test/agent-limits.test.ts`: "takes no edit, suggestion or comment from an agent in read-only mode" |
