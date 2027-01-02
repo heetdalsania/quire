@@ -67,6 +67,11 @@ refuses an agent's change to the mode, budgets, open comment limit or locked sec
 loosen any of them. Before 0.1.0-beta.7 only Quire's own MCP tool checked the mode, and an agent
 could raise its budgets, which let one that ran out of budget carry on.
 
+Budgets are counted by the host, per agent and per document, until Quire restarts, so an agent
+that reconnects after a refusal does not get a new one. The agent says which agent it is. One that
+changes its id gets another budget, and agents that send no id share one: this stops an agent that
+is running away, not one that is trying to get round it.
+
 ## Where collaboration state lives
 
 The Markdown file holds the text. Everything else -- authorship, comments, provenance,

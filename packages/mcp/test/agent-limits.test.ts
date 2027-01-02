@@ -152,3 +152,14 @@ describe("locked sections", () => {
     expect(await disk()).toBe(`${START.replace("[ ] ship", "[x] ship")}# Next\n\nOpen.\n`);
   });
 });
+
+it("does not get a new budget by trying again after a refusal", async () => {
+  policy({ maxInserts: 10 });
+  const append = async (text: string, from = client) => (await call("append_document", { text }, from)).failed;
+  expect([await append("12345678"), await append("abcdefgh"), await append("ABCDEFGH")]).toEqual([false, true, true]);
+  // Another agent has its own.
+  const other = await connectAgent("Codex");
+  expect(await append("ijklmnop", other)).toBe(false);
+  await other.close();
+  expect(await disk()).toBe(`${START}12345678ijklmnop`);
+});

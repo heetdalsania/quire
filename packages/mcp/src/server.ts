@@ -619,8 +619,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       return ok(
         [
           `mode:           ${policy.mode}`,
-          `insert budget:  ${policy.maxInserts} characters per session`,
-          `delete budget:  ${policy.maxDeletes} characters per session`,
+          `insert budget:  ${policy.maxInserts} characters per agent, until Quire restarts`,
+          `delete budget:  ${policy.maxDeletes} characters per agent, until Quire restarts`,
           `open comments:  ${policy.maxOpenComments || "no limit"} per agent`,
           `locked:         ${policy.lockedSections.join(", ") || "(none)"}`,
           `sections here:  ${headings.join(", ") || "(none)"}`,
