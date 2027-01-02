@@ -1213,6 +1213,9 @@ button.avatar[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); transf
 .signoff.current { border-left: 3px solid var(--foam); }
 .signoff.stale { border-left: 3px solid var(--remove); color: var(--subtle); }
 .signoff.current span::before { content: "✓ "; color: var(--text); font-weight: 600; }
+/* WebKit holds a scrolled panel in place as its contents change. When the content it held on to was this
+   list, which is drawn again after each approval, it could go on moving the panel a pixel up and down. */
+#signoffs { overflow-anchor: none; }
 #signoffs .actions { display: flex; gap: 6px; }
 #signoffs .actions button { border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 4px 10px; font: inherit; font-size: 12.5px; cursor: pointer; }
 #signoffs .actions button:disabled { opacity: .6; cursor: default; }
