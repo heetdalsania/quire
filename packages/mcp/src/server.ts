@@ -619,8 +619,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       return ok(
         [
           `mode:           ${policy.mode}`,
-          `insert budget:  ${policy.maxInserts} characters per agent, until Quire restarts`,
-          `delete budget:  ${policy.maxDeletes} characters per agent, until Quire restarts`,
+          `insert budget:  ${policy.maxInserts} characters per agent, until Quire restarts or a person resets it`,
+          `delete budget:  ${policy.maxDeletes} characters per agent, until Quire restarts or a person resets it`,
           `open comments:  ${policy.maxOpenComments || "no limit"} per agent`,
           `locked:         ${policy.lockedSections.join(", ") || "(none)"}`,
           `sections here:  ${headings.join(", ") || "(none)"}`,
@@ -639,8 +639,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       inputSchema: {
         path: z.string(),
         mode: z.enum(["edit", "propose", "read-only"]).optional(),
-        max_inserts: z.number().optional(),
-        max_deletes: z.number().optional(),
+        max_inserts: z.number().int().min(0).optional(),
+        max_deletes: z.number().int().min(0).optional(),
         max_open_comments: z.number().int().min(0).optional().describe("Open comments one agent may have here; 0 means no limit."),
         locked_sections: z.array(z.string()).optional(),
       },

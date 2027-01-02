@@ -48,6 +48,20 @@ describe("agent policy", () => {
   });
 });
 
+describe("a stored policy that makes no sense", () => {
+  it.each([
+    [{ mode: "nonsense" }, { mode: "read-only" }],
+    [{ mode: "toString" }, { mode: "read-only" }],
+    [{ maxInserts: "lots", maxDeletes: Number.NaN, maxOpenComments: -1 }, { maxInserts: 20_000, maxDeletes: 2_000, maxOpenComments: 10 }],
+    [{ maxInserts: 1.5, lockedSections: "Rules" }, { maxInserts: 20_000, lockedSections: [] }],
+    [{ lockedSections: ["Rules", 3] }, { mode: "edit", lockedSections: ["Rules"] }],
+  ])("reads %o safely", (stored, expected) => {
+    const { doc: d } = doc();
+    for (const [key, value] of Object.entries(stored)) d.getMap("agentPolicy").set(key, value);
+    expect(readPolicy(d)).toMatchObject(expected);
+  });
+});
+
 describe("budgets", () => {
   it("refuses deletions past the ceiling and does not charge for the refusal", () => {
     const budget = new AgentBudget({ ...DEFAULT_POLICY, maxDeletes: 100 });

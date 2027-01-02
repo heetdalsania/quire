@@ -16,9 +16,16 @@
   document or inside a locked section. In propose mode an agent's direct edit is refused, and so is
   accepting its own suggestion. In a locked section nothing an agent sends may change the text, the
   heading or where the section ends. People are unaffected.
+- Set both budgets, lock or unlock sections, see what each agent has used and reset it, under
+  **Agent leash** in the Insight panel. Refusals pointed there, but only the mode and the comment
+  limit could be changed.
+- A message such as "Budget saved." no longer takes clicks meant for the control it covers.
+- `POST /api/policy` refuses an unknown mode and an invalid budget with a 400. It stored any mode,
+  and ignored budgets. A stored mode Quire does not know now means read-only, and a stored number
+  that is not a whole one means the default; either used to act as no limit.
 - A locked section covers all of it. It ended at the next heading of any level, and at a
   `# comment` in a code block, which left subsections and later paragraphs open to agents.
-- Agent budgets last until Quire restarts, per agent and per document. They were kept with the
+- Agent budgets last until Quire restarts or a person resets them, per agent and per document. They were kept with the
   connection, and a refused agent reconnects, so each refusal gave it a new budget.
 - `append_document` and `set_task` make a suggestion in a propose-only document, and `set_task` does
   so in a signed-off one, as `edit_document` does. `set_task` also finds the right line when

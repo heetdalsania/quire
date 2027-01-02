@@ -90,6 +90,22 @@ it("lets an agent tighten its limits but never relax them", async () => {
   person.close();
 });
 
+it("does not let an agent loosen a limit by writing something meaningless", async () => {
+  writePolicy(server.vault.getDoc("plan.md").doc, { mode: "propose", maxInserts: 10, lockedSections: ["Rules"] });
+  for (const [key, value] of [["maxInserts", "lots"], ["maxInserts", Number.NaN], ["lockedSections", "Rules"]] as const) {
+    const agent = await connect(true);
+    agent.doc.getMap("agentPolicy").set(key, value);
+    await sleep(200);
+    expect(agent.notices).toEqual([expect.stringContaining("An agent cannot relax its own limits")]);
+    agent.close();
+  }
+  const agent = await connect(true);
+  agent.doc.getMap("agentPolicy").set("mode", "nonsense");
+  await sleep(200);
+  agent.close();
+  expect(hostPolicy()).toMatchObject({ mode: "read-only", maxInserts: 10, lockedSections: ["Rules"] });
+});
+
 it("stops an agent at the open comment limit, and lets it carry on once some are answered", async () => {
   writePolicy(server.vault.getDoc("plan.md").doc, { maxOpenComments: 2 });
   const agent = await connect(true);
@@ -235,7 +251,7 @@ it("refuses an edit it cannot read", async () => {
 });
 
 describe("budgets", () => {
-  const spentOut = "Insertion budget exhausted (10 characters).";
+  const spentOut = "Insertion budget exhausted (10 characters). A person can raise or reset it in the Insight panel.";
   /** Connect, type some text, leave, and report whether the host took it. */
   async function type(words: string, id?: string, path = "plan.md"): Promise<boolean> {
     const agent = await connect(true, { path, ...(id === undefined ? {} : { id }) });
