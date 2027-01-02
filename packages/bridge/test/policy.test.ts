@@ -3,13 +3,16 @@ import * as Y from "yjs";
 import {
   AgentBudget,
   type Author,
+  BudgetLedger,
   DEFAULT_POLICY,
   allRuns,
+  changedLockedSection,
   insertAttributed,
   isRangeLocked,
   knownAuthors,
   lockedRanges,
   measureUpdate,
+  proposeDelete,
   readPolicy,
   registerAuthor,
   registerRun,
@@ -42,6 +45,20 @@ describe("agent policy", () => {
     expect(read.mode).toBe("propose");
     expect(read.maxDeletes).toBe(50);
     expect(read.lockedSections).toEqual(["Security"]);
+  });
+});
+
+describe("a stored policy that makes no sense", () => {
+  it.each([
+    [{ mode: "nonsense" }, { mode: "read-only" }],
+    [{ mode: "toString" }, { mode: "read-only" }],
+    [{ maxInserts: "lots", maxDeletes: Number.NaN, maxOpenComments: -1 }, { maxInserts: 20_000, maxDeletes: 2_000, maxOpenComments: 10 }],
+    [{ maxInserts: 1.5, lockedSections: "Rules" }, { maxInserts: 20_000, lockedSections: [] }],
+    [{ lockedSections: ["Rules", 3] }, { mode: "edit", lockedSections: ["Rules"] }],
+  ])("reads %o safely", (stored, expected) => {
+    const { doc: d } = doc();
+    for (const [key, value] of Object.entries(stored)) d.getMap("agentPolicy").set(key, value);
+    expect(readPolicy(d)).toMatchObject(expected);
   });
 });
 
@@ -154,5 +171,128 @@ describe("provenance", () => {
   it("returns no origin for text written by hand", () => {
     const { doc: d, text } = doc("typed by a person");
     expect(runAt(d, text, 3)?.run).toBeNull();
+  });
+});
+
+describe("telling whether a locked section changed", () => {
+  const before = "# A\n\nOne.\n\n# Rules\n\nKeep.\n\n# B\n\nTwo.\n";
+  const changed = (after: string, locked = ["rules"]) => changedLockedSection(before, after, locked);
+
+  it("ignores changes elsewhere, including ones that move the section", () => {
+    expect(changed(before)).toBeNull();
+    expect(changed(before.replace("One.", "One, longer.").replace("Two.", ""))).toBeNull();
+    expect(changed(before.replace("Keep.", "Kept."), [])).toBeNull();
+    expect(changed(before.replace("Keep.", "Kept."), ["Missing"])).toBeNull();
+  });
+
+  it("notices its text, its heading and its end", () => {
+    for (const after of [
+      before.replace("Keep.", "Kept."), before.replace("# Rules", "# Rule"), before.replace("# Rules", "Rules"),
+      before.replace("# Rules\n\nKeep.\n\n", ""), before.replace("# B", "B"), before.replace("# B", "More.\n\n# B"), "",
+    ]) expect(changed(after)).toBe("Rules");
+  });
+
+  it("protects every section with the name, and allows another to be added", () => {
+    const twice = `${before}\n# Rules\n\nAgain.\n`;
+    expect(changedLockedSection(twice, twice.replace("Again.", "Changed."), ["Rules"])).toBe("Rules");
+    expect(changedLockedSection(twice, twice.replace("Keep.", "Changed."), ["Rules"])).toBe("Rules");
+    expect(changedLockedSection(before, twice, ["Rules"])).toBeNull();
+  });
+
+  it("compares marks as well as words in live text", () => {
+    const a = doc(before);
+    const b = new Y.Doc();
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a.doc));
+    const text = b.getText("content");
+    // Marks that come and go leave the text split up inside, which is not a change.
+    text.format(before.indexOf("Keep"), 2, { x: "1" });
+    text.format(before.indexOf("Keep"), 2, { x: null });
+    expect(changedLockedSection(a.text, text, ["Rules"])).toBeNull();
+    proposeDelete(text, before.indexOf("Keep"), before.indexOf("Keep") + 4, agent, "s1");
+    expect(text.toString()).toBe(before);
+    expect(changedLockedSection(a.text, text, ["Rules"])).toBe("Rules");
+  });
+});
+
+describe("what agents have spent on a document", () => {
+  it("remembers a limited number, without ever renewing one that is over", () => {
+    const ledger = new BudgetLedger();
+    ledger.budgetFor("agent-0").admit({ inserted: 5, deleted: 0 });
+    for (let i = 1; i < 500; i++) ledger.budgetFor(`agent-${i}`);
+    expect(ledger.budgetFor("agent-0").spent.inserted).toBe(5);
+    expect(ledger.budgetFor("agent-498")).toBe(ledger.budgetFor("agent-499"));
+    expect(ledger.budgetFor("agent-499")).toBe(ledger.budgetFor(null));
+  });
+
+  it("lists what was used, and starts everyone again when reset", () => {
+    const ledger = new BudgetLedger();
+    const held = ledger.budgetFor("a");
+    held.admit({ inserted: 3, deleted: 1 });
+    ledger.budgetFor("b");
+    ledger.budgetFor("line\nbreak").admit({ inserted: 2, deleted: 0 });
+    expect(ledger.spent()).toEqual([{ agentId: "a", inserted: 3, deleted: 1 }, { agentId: null, inserted: 2, deleted: 0 }]);
+    ledger.reset();
+    expect(ledger.spent()).toEqual([]);
+    // A connection that was open all along is using the same budget.
+    expect(ledger.budgetFor("a")).toBe(held);
+  });
+
+  it("measures only what is new to the document", () => {
+    const { doc: d, text } = doc("Hello world");
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(d));
+    other.getText("content").delete(0, 6);
+    other.getText("content").insert(0, "Dear ");
+    const everything = Y.encodeStateAsUpdate(other);
+    expect(measureUpdate(everything, d)).toEqual({ inserted: 5, deleted: 6 });
+    Y.applyUpdate(d, everything);
+    expect(text.toString()).toBe("Dear world");
+    expect(measureUpdate(everything, d)).toEqual({ inserted: 0, deleted: 0 });
+  });
+});
+
+describe("how far a lock reaches", () => {
+  const locks = (markdown: string, ...names: string[]) => lockedRanges(markdown, names).map((s) => markdown.slice(s.from, s.to));
+
+  it("covers smaller headings and stops at one of the same or a higher level", () => {
+    const section = "## Rules\n\nTop.\n\n### Child\n\n#### Deeper\n\nInner.\n\n";
+    expect(locks(`# A\n\n${section}## Next\n\nOpen.\n`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}# B\n\nOpen.\n`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}`, "Rules")).toEqual([section]);
+    expect(locks(`# A\n\n${section}`, "Child")).toEqual([section.slice(section.indexOf("### Child"))]);
+  });
+
+  it.each([
+    ["backtick", "```bash\n# install\nnpm ci\n```\n"],
+    ["tilde", "~~~\n# install\n~~~\n"],
+    ["longer", "````md\n```\n# install\n```\n# more\n````\n"],
+    ["mixed", "```\n~~~\n# install\n```\n"],
+    ["indented", "  ```\n# install\n  ```\n"],
+  ])("is not ended by a comment in a %s code block", (_kind, code) => {
+    const section = `## Rules\n\n${code}\nAfter code.\n\n`;
+    expect(locks(`${section}## Next\n`, "Rules")).toEqual([section]);
+  });
+
+  it("runs to the end when a code block in it is never closed", () => {
+    const markdown = "## Rules\n\n```\n# install\n\n## Next\n\nText.\n";
+    expect(locks(markdown, "Rules")).toEqual([markdown]);
+  });
+
+  it("holds while someone is typing a code block above it", () => {
+    const typing = "# A\n\n```\n\n## Rules\n\nKeep.\n";
+    expect(locks(typing, "Rules")).toEqual(["## Rules\n\nKeep.\n"]);
+    expect(changedLockedSection(typing, typing.replace("Keep", "Lose"), ["Rules"])).toBe("Rules");
+  });
+
+  it("covers every section with the name, however the heading is dressed", () => {
+    const markdown = "## Rules\n\nOne.\n\n## Next\n\n## **rules** ##\n\nTwo.\n";
+    expect(locks(markdown, "Rules")).toEqual(["## Rules\n\nOne.\n\n", "## **rules** ##\n\nTwo.\n"]);
+    expect(locks(markdown, "**RULES** ##")).toHaveLength(2);
+    expect(locks("## Rules\r\n\r\nOne.\r\n\r\n## Next\r\n", "Rules")).toEqual(["## Rules\r\n\r\nOne.\r\n\r\n"]);
+  });
+
+  it("does not mistake an opening rule for front matter", () => {
+    expect(sections("---\n\n# A\n\nText.\n").map((s) => s.heading)).toEqual(["A"]);
+    expect(sections("---\n# yaml\n---\n# A\n").map((s) => s.heading)).toEqual(["A"]);
   });
 });

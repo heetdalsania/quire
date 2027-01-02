@@ -6,14 +6,18 @@ import { z } from "zod";
 import {
   ATTR_RUN,
   type Author,
+  authorOrigin,
   ANY_AGENT,
+  changedLockedSection,
   CommentStore,
   type CommentThread,
   isAssignedTo,
   SignoffStore,
   committedText,
+  committedToFull,
   insertAttributed,
   isRangeLocked,
+  lockedMessage,
   knownAuthors,
   pendingSuggestions,
   proposeDelete,
@@ -93,11 +97,50 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     return near ? { defer: true, who: near.name } : { defer: false };
   };
 
-  /** Refuse an edit that lands in a section the document has locked against agents. */
-  const checkLock = (session: AgentSession, from: number, to: number): string | null => {
+  /**
+   * How a change to the text may be made: refused, applied, or only suggested and why.
+   *
+   * Every tool that writes text asks here, so none of them can forget a rule. The host checks
+   * the same limits again; asking first is what turns a refusal into a suggestion.
+   */
+  const howToWrite = (
+    session: AgentSession,
+    change: { from: number; to: number; text: string; suggest?: boolean | undefined; yields?: boolean },
+  ): { refused: string } | { refused: null; suggestion?: string; because?: string } => {
+    const { from, to } = change;
     const policy = readPolicy(session.doc);
-    const hit = isRangeLocked(session.text.toString(), policy.lockedSections, from, to);
-    return hit ? `"${hit.heading}" is locked against agent edits in this document.` : null;
+    if (policy.mode === "read-only") return { refused: "This document is read-only for agents." };
+
+    const current = session.text.toString();
+    const locked = isRangeLocked(current, policy.lockedSections, from, to)?.heading
+      ?? changedLockedSection(current, current.slice(0, from) + change.text + current.slice(to), policy.lockedSections);
+    if (locked) return { refused: lockedMessage(locked) };
+
+    const suggestion = newSuggestionId();
+    const near = change.yields ? yieldToHuman(session, from, to) : { defer: false };
+    if (near.defer) {
+      return { refused: null, suggestion, because: `${near.who} is working right there, so this went in as suggestion ${suggestion} rather than editing over them.` };
+    }
+    if (change.suggest) return { refused: null, suggestion };
+    if (policy.mode === "propose") {
+      return { refused: null, suggestion, because: `Agents can only propose changes to ${session.path}, so this went in as suggestion ${suggestion} for a person to accept. The file on disk is unchanged.` };
+    }
+    const approvedBy = approvers(session);
+    if (approvedBy) {
+      return { refused: null, suggestion, because: `${session.path} is signed off by ${approvedBy}, so this went in as suggestion ${suggestion} for a person to accept rather than changing the approved text.` };
+    }
+    return { refused: null };
+  };
+
+  /**
+   * Make a change the host judges as one update.
+   *
+   * The host accepts or refuses whole updates, and each Yjs transaction sends its own. A
+   * replacement sent as a deletion and then an insertion can have only its deletion accepted,
+   * which loses the words it was meant to replace. Nested transactions join the outer one.
+   */
+  const atomically = (session: AgentSession, change: () => void): void => {
+    session.doc.transact(change, authorOrigin(author.id));
   };
 
   const sessions = new Map<string, AgentSession>();
@@ -220,7 +263,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         "editors. The edit is attributed to this agent and is separately undoable. With " +
         "suggest=true the change is proposed rather than applied: it becomes visible in " +
         "the editor for a human to accept or reject, and does NOT reach the file on disk " +
-        "until accepted. A document a person has signed off only takes suggestions.",
+        "until accepted. A signed-off or propose-only document only takes suggestions.",
       inputSchema: {
         path: z.string(),
         old_text: z.string().describe("Exact text to replace. Must occur exactly once."),
@@ -242,48 +285,33 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         return fail(`old_text occurs more than once in ${path}; include more context`);
       }
 
-      const locked = checkLock(session, first, first + old_text.length);
-      if (locked) return fail(locked);
+      const how = howToWrite(session, { from: first, to: first + old_text.length, text: new_text, suggest, yields: true });
+      if (how.refused !== null) return fail(how.refused);
+      const suggestionId = how.suggestion;
 
-      const policy = readPolicy(session.doc);
-      if (policy.mode === "read-only") return fail("This document is read-only for agents.");
-
-      const yielded = yieldToHuman(session, first, first + old_text.length);
-      const approvedBy = approvers(session);
-      const forced = policy.mode === "propose" || yielded.defer || approvedBy !== null;
-      const suggestionId = suggest || forced ? newSuggestionId() : undefined;
-
-      const runId = session.beginRun("edit_document", reason ?? null, model);
       session.announce({ anchor: first, head: first + old_text.length });
-
-      if (suggestionId) {
-        // Show both sides: the removal is proposed, the replacement sits beside it.
-        if (old_text.length > 0) {
-          proposeDelete(session.text, first, first + old_text.length, author, suggestionId);
-        }
-        insertAttributed(session.text, first + old_text.length, new_text, author, {
-          suggestion: suggestionId,
-          run: runId,
-        });
-      } else {
-        session.doc.transact(() => {
+      atomically(session, () => {
+        const runId = session.beginRun("edit_document", reason ?? null, model);
+        if (suggestionId) {
+          // Show both sides: the removal is proposed, the replacement sits beside it.
+          if (old_text.length > 0) {
+            proposeDelete(session.text, first, first + old_text.length, author, suggestionId);
+          }
+          insertAttributed(session.text, first + old_text.length, new_text, author, {
+            suggestion: suggestionId,
+            run: runId,
+          });
+        } else {
           session.text.delete(first, old_text.length);
-        }, `author:${author.id}`);
-        insertAttributed(session.text, first, new_text, author, { run: runId });
-      }
+          insertAttributed(session.text, first, new_text, author, { run: runId });
+        }
+      });
 
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
 
-      if (yielded.defer) {
-        return ok(
-          `${yielded.who} is working right there, so this went in as suggestion ${suggestionId} rather than editing over them.`,
-        );
-      }
-      if (approvedBy && !suggest) {
-        return ok(`${path} is signed off by ${approvedBy}, so this went in as suggestion ${suggestionId} for a person to accept rather than changing the approved text.`);
-      }
+      if (how.because) return ok(how.because);
       return ok(
         suggestionId
           ? `Proposed change to ${path} as suggestion ${suggestionId}. It is visible in the editor and awaiting review; the file on disk is unchanged.`
@@ -296,7 +324,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     "append_document",
     {
       title: "Append to document",
-      description: "Append text to the end of a document, attributed to this agent. On a signed-off document this becomes a suggestion.",
+      description: "Append text to the end of a document, attributed to this agent. On a signed-off or propose-only document this becomes a suggestion.",
       inputSchema: {
         path: z.string(),
         text: z.string(),
@@ -306,18 +334,15 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     guard(async ({ path, text, suggest }: { path: string; text: string; suggest?: boolean | undefined }) => {
       const session = await join(path);
       const at = session.text.length;
-      const approvedBy = approvers(session);
-      const suggestion = suggest || approvedBy ? newSuggestionId() : undefined;
+      const how = howToWrite(session, { from: at, to: at, text, suggest });
+      if (how.refused !== null) return fail(how.refused);
       session.announce({ anchor: at, head: at });
-      insertAttributed(session.text, at, text, author, {
-        ...(suggestion ? { suggestion } : {}),
-      });
+      insertAttributed(session.text, at, text, author, { suggestion: how.suggestion });
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
-      if (approvedBy && !suggest) {
-        return ok(`${path} is signed off by ${approvedBy}, so this went in as suggestion ${suggestion} for a person to accept rather than changing the approved text.`);
-      }
+      if (how.because) return ok(how.because);
+      if (how.suggestion) return ok(`Proposed ${text.length} characters at the end of ${path} as suggestion ${how.suggestion}. The file on disk is unchanged until a person accepts it.`);
       return ok(`Appended ${text.length} characters to ${path}.`);
     }),
   );
@@ -598,8 +623,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       return ok(
         [
           `mode:           ${policy.mode}`,
-          `insert budget:  ${policy.maxInserts} characters per session`,
-          `delete budget:  ${policy.maxDeletes} characters per session`,
+          `insert budget:  ${policy.maxInserts} characters per agent, until Quire restarts or a person resets it`,
+          `delete budget:  ${policy.maxDeletes} characters per agent, until Quire restarts or a person resets it`,
           `open comments:  ${policy.maxOpenComments || "no limit"} per agent`,
           `locked:         ${policy.lockedSections.join(", ") || "(none)"}`,
           `sections here:  ${headings.join(", ") || "(none)"}`,
@@ -618,8 +643,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       inputSchema: {
         path: z.string(),
         mode: z.enum(["edit", "propose", "read-only"]).optional(),
-        max_inserts: z.number().optional(),
-        max_deletes: z.number().optional(),
+        max_inserts: z.number().int().min(0).optional(),
+        max_deletes: z.number().int().min(0).optional(),
         max_open_comments: z.number().int().min(0).optional().describe("Open comments one agent may have here; 0 means no limit."),
         locked_sections: z.array(z.string()).optional(),
       },
@@ -730,16 +755,15 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         const thread = comments.list().find((t) => t.id === thread_id);
         if (!thread) return fail(`No comment ${thread_id} in ${path}`);
         if (!thread.range) return fail("That comment's anchor text has been deleted.");
-        if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
-
-        const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
+        const { from, to } = thread.range;
         const suggestionId = newSuggestionId();
-        proposeDelete(session.text, thread.range.from, thread.range.to, author, suggestionId);
-        insertAttributed(session.text, thread.range.to, new_text, author, {
-          suggestion: suggestionId,
-          run: runId,
+        atomically(session, () => {
+          if (thread.assignedTo === ANY_AGENT) comments.assign(thread_id, author.id);
+          const runId = session.beginRun("answer_assignment", note ?? thread.body, model);
+          proposeDelete(session.text, from, to, author, suggestionId);
+          insertAttributed(session.text, to, new_text, author, { suggestion: suggestionId, run: runId });
+          comments.reply(thread_id, note ?? "Proposed a change.", author.id, author.name);
         });
-        comments.reply(thread_id, note ?? "Proposed a change.", author.id, author.name);
         await session.settle();
         const refused = await refusals(session);
         if (refused) return fail(refused);
@@ -859,7 +883,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         "in the live document. Pass the path, line and exact line text from list_tasks. If the task " +
         "has moved or changed, nothing is changed and you are told to list again. If the task names " +
         "a reviewer and that is not you, marking it done sends it to them instead. Ticking a box " +
-        "records that you say the work is done; it does not verify it.",
+        "records that you say the work is done; it does not verify it. On a signed-off or propose-only " +
+        "document the change becomes a suggestion.",
       inputSchema: {
         path: z.string(),
         line: z.number().int().positive(),
@@ -873,18 +898,29 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       if (done === undefined && needs_review === undefined && due === undefined) return fail("Say what to change: done, needs_review or due.");
       if (due && !isDay(due)) return fail("due must be a date like 2026-12-31.");
       const session = await join(path);
-      const found = locateTask(session.text.toString(), line, task.replace(/\s+$/, ""));
+      // Tasks are listed from the text on disk, which does not contain pending suggestions.
+      const found = locateTask(committedText(session.text), line, task.replace(/\s+$/, ""));
       if (!found) return fail(`That task is no longer at ${path}:${line} as written. Call list_tasks again.`);
+      const { source } = found.task;
+      const start = committedToFull(session.text, found.start);
+      if (session.text.toString().slice(start, start + source.length) !== source) {
+        return fail(`${path}:${line} already has a suggested change waiting for a person to review.`);
+      }
       const state = needs_review && !done ? "review" as const
         : done ? stateWhenFinished(found.task, options.agentName)
         : done === false || needs_review === false ? "open" as const : undefined;
-      const next = changeTask(found.task.source, { state, due });
-      if (next === found.task.source) return ok("Already so; nothing changed.");
-      const runId = session.beginRun("set_task", null, model);
-      writeTask(session.text, found.start, found.task.source, next, author, runId);
+      const next = changeTask(source, { state, due });
+      if (next === source) return ok("Already so; nothing changed.");
+      const how = howToWrite(session, { from: start, to: start + source.length, text: next });
+      if (how.refused !== null) return fail(how.refused);
+      atomically(session, () => {
+        const runId = session.beginRun("set_task", null, model);
+        writeTask(session.text, start, source, next, author, runId, how.suggestion);
+      });
       await session.settle();
       const refused = await refusals(session);
       if (refused) return fail(refused);
+      if (how.because) return ok(how.because);
       if (done && state === "review") {
         return ok(`Marked ${path}:${line} as ready for review. ${found.task.reviewers.map((r) => `@${r}`).join(", ")} must check it before it is done.`);
       }

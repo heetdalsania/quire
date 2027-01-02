@@ -13,6 +13,10 @@ import {
   insertAttributed,
   knownAuthors,
   replayFrameText,
+  BudgetLedger,
+  headingName,
+  isAgentMode,
+  type DocHandle,
   readPolicy,
   registerAuthor,
   summarise,
@@ -42,7 +46,7 @@ import { isLocalOwnerRequest, isRequestAllowed, isSafeDocPath } from "./security
 import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
 import { searchDocuments, searchVault } from "./search.js";
 import { Room } from "./room.js";
-import { listReverts, restoreAgentEdits, revertAgentEdits } from "./reverts.js";
+import { appliedRequest, listReverts, restoreAgentEdits, revertAgentEdits, type RevertSummary } from "./reverts.js";
 import { ActivityLog } from "./activity.js";
 import { checkInstructions, isInstructionFile } from "./instructions.js";
 import { byDueDate, changeTask, isDay, locateTask, ownedBy, parseTasks, stateWhenFinished, writeTask, type TaskState } from "./tasks.js";
@@ -108,6 +112,7 @@ export class QuireServer {
   /** A ceiling so a misbehaving client cannot open streams until the server runs out. */
   private static readonly MAX_EVENT_STREAMS = 64;
   private roomSweep: NodeJS.Timeout | null = null;
+  private readonly ledgers = new WeakMap<DocHandle, BudgetLedger>();
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
@@ -303,6 +308,23 @@ export class QuireServer {
     return Math.max(0, this.vault.getDoc(path).text.toString().search(/^## Iteration log[ \t]*$/m));
   }
 
+  /** Kept by document, not by room: rooms come and go with their connections. */
+  private budgets(path: string): BudgetLedger {
+    const handle = this.vault.getDoc(path);
+    let ledger = this.ledgers.get(handle);
+    if (!ledger) this.ledgers.set(handle, ledger = new BudgetLedger());
+    return ledger;
+  }
+
+  /** What agents have used of their budgets, by the name each registered in the document. */
+  private agentUsage(path: string): Array<{ name: string | null; inserted: number; deleted: number }> {
+    const authors = knownAuthors(this.vault.getDoc(path).doc);
+    return this.budgets(path).spent().map(({ agentId, inserted, deleted }) => {
+      const name: unknown = agentId === null ? null : authors[agentId]?.name;
+      return { name: agentId === null ? null : typeof name === "string" && name.trim() ? name.slice(0, 80) : agentId, inserted, deleted };
+    });
+  }
+
   private room(path: string): Room {
     let room = this.rooms.get(path);
     if (!room) {
@@ -317,6 +339,7 @@ export class QuireServer {
           names.add(name);
           this.pendingAgentEdits.set(editedPath, names);
         },
+        this.budgets(path),
       );
       const opened = room;
       opened.onPresenceChange = () => this.schedulePresence();
@@ -451,7 +474,7 @@ export class QuireServer {
         ws.on("pong", () => this.answered.add(ws));
         if (token) this.grants.set(ws, token);
         ws.on("close", () => { this.answered.delete(ws); this.grants.delete(ws); });
-        this.room(path).add(ws, role, isAgent);
+        this.room(path).add(ws, role, isAgent, url.searchParams.get("agent"));
       });
     });
 
@@ -490,6 +513,7 @@ export class QuireServer {
   private startAfresh(path: string): void {
     if (!this.vault.has(path) || !this.vault.getDoc(path).deleted) return;
     const handle = this.vault.undelete(path);
+    this.ledgers.get(handle)?.reset();
     handle.doc.transact(() => handle.text.delete(0, handle.text.length), "document:new");
   }
 
@@ -851,42 +875,46 @@ export class QuireServer {
       if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
       if (!owner && share?.role !== "edit") return json({ error: "An Edit link is required" }, 403);
       if (this.opts.persist === false) return json({ error: "Reversible edits require persistent collaboration state" }, 409);
-      let mutated = false;
+      let record: RevertSummary | null = null;
       try {
         const input = JSON.parse(await readBody(req, 4096));
         if (typeof input?.doc !== "string" || !isSafeDocPath(input.doc)) throw new Error("Invalid document path");
         if (!allows(input.doc)) return;
         if (!this.vault.list().includes(input.doc)) return json({ error: "Document not found" }, 404);
         if (typeof input.actor !== "string" || !/^[^\r\n|`\x00-\x1f]{2,80}$/.test(input.actor.trim())) throw new Error("Enter your name for the audit record");
+        const request: unknown = input.request;
+        if (request !== undefined && (typeof request !== "string" || !/^[\w-]{8,64}$/.test(request))) throw new Error("Invalid request ID");
+        const action: unknown = input.action;
+        if (action !== "revert" && action !== "restore") throw new Error("Invalid revert action");
         const actor = input.actor.trim();
         const handle = this.vault.getDoc(input.doc);
-        const protectedStart = this.protectedStart(input.doc);
-        if (input.action === "revert") {
-          if (typeof input.agentId !== "string") throw new Error("Invalid agent");
-          const agent = knownAuthors(handle.doc)[input.agentId];
-          if (!agent || agent.kind !== "agent") throw new Error("Unknown agent");
-          this.keep(() => this.versions?.save(input.doc, handle.getContent(), "revert"));
-          const record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart);
-          mutated = true;
-          this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);
-          this.activity.record({ kind: "revert", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Reverted ${record.chars} characters by ${agent.name}`, deleted: record.chars });
-          await this.vault.persistDocumentNow(input.doc);
-          if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
-          return json({ record });
+        // Asked again after a failed save, or a lost answer: only the saving is left to do.
+        record = request ? appliedRequest(handle, action, request) : null;
+        if (!record) {
+          const protectedStart = this.protectedStart(input.doc);
+          if (action === "revert") {
+            if (typeof input.agentId !== "string") throw new Error("Invalid agent");
+            const agent = knownAuthors(handle.doc)[input.agentId];
+            if (!agent || agent.kind !== "agent") throw new Error("Unknown agent");
+            this.keep(() => this.versions?.save(input.doc, handle.getContent(), "revert"));
+            record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart, request);
+            this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);
+            this.activity.record({ kind: "revert", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Reverted ${record.chars} characters by ${agent.name}`, deleted: record.chars });
+          } else {
+            if (typeof input.id !== "string") throw new Error("Invalid revert ID");
+            record = restoreAgentEdits(handle, input.id, actor, protectedStart, request);
+            this.appendRevertAudit(actor, "RESTORE", input.doc, record.agentName, record.chars, record.id);
+            this.activity.record({ kind: "restore", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Restored ${record.chars} characters by ${record.agentName}`, inserted: record.chars });
+          }
         }
-        if (input.action === "restore") {
-          if (typeof input.id !== "string") throw new Error("Invalid revert ID");
-          const record = restoreAgentEdits(handle, input.id, actor, protectedStart);
-          mutated = true;
-          this.appendRevertAudit(actor, "RESTORE", input.doc, record.agentName, record.chars, record.id);
-          this.activity.record({ kind: "restore", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Restored ${record.chars} characters by ${record.agentName}`, inserted: record.chars });
-          await this.vault.persistDocumentNow(input.doc);
-          if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
-          return json({ record });
-        }
-        throw new Error("Invalid revert action");
+        await this.vault.persistDocumentNow(input.doc);
+        if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
+        return json({ applied: true, saved: true, record });
       } catch (error) {
-        if (mutated) return json({ error: "Action may have applied but could not be saved. Refresh and inspect the document before retrying." }, 500);
+        if (record) {
+          console.error(`[quire] could not save a revert or restore: ${error instanceof Error ? error.message : String(error)}`);
+          return json({ applied: true, saved: false, record, error: "The change was applied but could not be saved, so it may be lost if Quire stops. Check the disk on the computer running Quire, then try saving again." }, 500);
+        }
         return json({ error: error instanceof SyntaxError ? "Invalid request body" : error instanceof Error ? error.message : "Revert failed" }, 400);
       }
     }
@@ -1177,6 +1205,7 @@ export class QuireServer {
       json({
         summary: summarise(handle.doc, handle.text, authors as never),
         policy: readPolicy(handle.doc),
+        usage: this.agentUsage(path),
       });
       return;
     }
@@ -1185,18 +1214,37 @@ export class QuireServer {
       if (!ownerOnly()) return;
       const path = url.searchParams.get("doc") ?? "";
       if (!isSafeDocPath(path)) return json({ error: "Unsafe path" }, 400);
+      if (!this.vault.list().includes(path)) return json({ error: "Document not found" }, 404);
       const handle = this.vault.getDoc(path);
-      const mode = url.searchParams.get("mode");
-      const locked = url.searchParams.get("locked");
-      const comments = url.searchParams.get("comments");
+      const asked = (name: string): string | null => url.searchParams.get(name);
+      const mode = asked("mode");
+      const locked = asked("locked");
+      const comments = asked("comments");
+      if (mode !== null && !isAgentMode(mode)) return json({ error: "mode must be edit, propose or read-only" }, 400);
       if (comments !== null && !/^\d{1,4}$/.test(comments)) return json({ error: "comments must be a whole number; 0 means no limit" }, 400);
-      json({
-        policy: writePolicy(handle.doc, {
-          ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
-          ...(mode ? { mode: mode as "edit" | "propose" | "read-only" } : {}),
-          ...(locked !== null ? { lockedSections: locked ? locked.split("|") : [] } : {}),
-        }),
+      const budgets: { maxInserts?: number; maxDeletes?: number } = {};
+      for (const [name, key] of [["inserts", "maxInserts"], ["deletes", "maxDeletes"]] as const) {
+        const value = asked(name);
+        if (value === null) continue;
+        if (!/^\d{1,7}$/.test(value) || Number(value) > 1_000_000) return json({ error: `${name} must be a whole number from 0 to 1000000` }, 400);
+        budgets[key] = Number(value);
+      }
+      // One heading at a time, so two people changing locks do not undo each other. A heading
+      // may contain the | that separates the older parameter's list.
+      let sections = locked === null ? readPolicy(handle.doc).lockedSections : locked ? locked.split("|") : [];
+      const [lock, unlock] = [asked("lock"), asked("unlock")];
+      if (lock !== null && !headingName(lock)) return json({ error: "lock must be a heading" }, 400);
+      if (unlock !== null) sections = sections.filter((s) => headingName(s) !== headingName(unlock));
+      if (lock !== null && !sections.some((s) => headingName(s) === headingName(lock))) sections = [...sections, lock];
+      if (sections.length > 200 || sections.some((s) => s.length > 500)) return json({ error: "Too many locked sections, or a heading that is too long" }, 400);
+      const policy = writePolicy(handle.doc, {
+        ...budgets,
+        ...(comments !== null ? { maxOpenComments: Number(comments) } : {}),
+        ...(mode !== null ? { mode } : {}),
+        lockedSections: sections,
       });
+      if (asked("reset") === "1") this.budgets(path).reset();
+      json({ policy, usage: this.agentUsage(path) });
       return;
     }
 

@@ -30,6 +30,8 @@ import {
 } from "./export.js";
 import { applyLayout, getLayout, loadLayout, togglePanel, wireResizer } from "./layout.js";
 import { fileTree, matchingFiles, type FileNode } from "./files.js";
+import type { AgentPolicy } from "@quire/bridge/policy";
+import { agentLimits, type AgentUsage } from "./agent-limits.js";
 import { closeMenu, heading, hint, menuItem, openMenu, row, segmented, slider } from "./menus.js";
 import { answerPeer, offerPeer, type PeerHandle } from "./peer.js";
 import { configureSuggesting, isSuggesting, setSuggesting, suggestingExtension } from "./suggesting.js";
@@ -101,6 +103,12 @@ async function refreshConversation(): Promise<void> {
 }
 const agentsEl = $("#agents");
 const agentsSection = $("#agents-section");
+interface RevertNotice {
+  text: string;
+  /** Offered when the host says the change was applied and only saving it failed. */
+  retry?: () => void;
+}
+
 interface RevertSummary {
   id: string;
   agentName: string;
@@ -494,7 +502,7 @@ function applyIdentity(): void {
 
 let revertHistory: RevertSummary[] = [];
 /** Stays on screen until dismissed: an unknown outcome outlives any toast. */
-let revertNotice: string | null = null;
+let revertNotice: RevertNotice | null = null;
 let revertRefresh = 0;
 const UNCONFIRMED_REVERT =
   "The outcome could not be confirmed. Check the document and the history below before retrying.";
@@ -565,25 +573,34 @@ async function changeAgentEdits(action: "revert" | "restore", agentName: string,
   if (!path || shareRole === "view" || shareRole === "comment") return;
   const actor = await confirmRevert(action, agentName);
   if (!actor || current !== path) return;
+  // Names this one decision, so that sending it again can only finish it. (`randomUUID` is missing
+  // on plain-HTTP addresses, which teammates on a private network use.)
+  const request = [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  await sendAgentEdits(path, { action, doc: path, actor, request, ...field });
+}
+
+async function sendAgentEdits(path: string, body: { action: "revert" | "restore" } & Record<string, string>): Promise<void> {
+  if (current !== path) return;
   revertNotice = null;
   renderRail();
-  let notice: string | null = UNCONFIRMED_REVERT;
+  let notice: RevertNotice | null = { text: UNCONFIRMED_REVERT };
   try {
     const response = await fetch(withShare("/api/reverts"), {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, doc: path, actor, ...field }),
+      body: JSON.stringify(body),
     });
     // A tunnel or proxy answers with HTML when the host is away, so the body may not be JSON.
-    const result = await response.json().catch(() => null) as { error?: string } | null;
+    const result = await response.json().catch(() => null) as { applied?: boolean; saved?: boolean; error?: string } | null;
     if (response.ok && result) {
       notice = null;
-      toast(action === "revert" ? "Agent edits reverted. Restore is available below." : "Agent edits restored.");
+      toast(body.action === "revert" ? "Agent edits reverted. Restore is available below." : "Agent edits restored.");
     } else if (response.status < 500) {
       // A plain refusal: nothing changed, so there is nothing to investigate.
       notice = null;
       toast(result?.error ?? "Could not update agent edits", true);
     } else if (result?.error) {
-      notice = result.error;
+      notice = { text: result.error };
+      if (result.applied && result.saved === false) notice.retry = () => void sendAgentEdits(path, body);
     }
   } catch {
     // The request may have reached the server before the connection dropped.
@@ -1341,39 +1358,45 @@ insightBtn.onclick = () => {
 
     void (async () => {
       try {
-        const { summary, policy } = await api<{
-          summary: ProvenanceSummary;
-          policy: { mode: string; maxInserts: number; maxDeletes: number; lockedSections: string[]; maxOpenComments: number };
-        }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
+        const { summary, policy, usage } = await api<{ summary: ProvenanceSummary; policy: AgentPolicy; usage: AgentUsage[] }>(`/api/provenance?doc=${encodeURIComponent(current ?? "")}`);
         slot.replaceChildren();
         renderProvenance(slot, summary);
 
         panel.append(document.createElement("hr"), heading("Agent leash"));
-        panel.append(row("Agents may", segmented(
+        const path = current;
+        const setPolicy = (params: Record<string, string>) =>
+          ask<{ policy: AgentPolicy; usage: AgentUsage[] }>(`/api/policy?${new URLSearchParams({ doc: path ?? "", ...params })}`, {});
+        const failed = (error: Error) => toast(error.message, true);
+        // Only the owner may change these, so a guest is told what they are instead.
+        if (activeShareToken) panel.append(hint(`${t("Agents may")}: ${policy.mode}`));
+        else panel.append(row("Agents may", segmented(
           [
             { value: "edit" as const, label: "Edit" },
             { value: "propose" as const, label: "Propose" },
             { value: "read-only" as const, label: "Read" },
           ],
-          policy.mode as "edit",
+          policy.mode,
           (mode) => {
-            void api(`/api/policy?doc=${encodeURIComponent(current ?? "")}&mode=${mode}`, { method: "POST" })
-              .then(() => toast(`Agents may now ${mode === "read-only" ? "only read" : mode} this document.`));
+            void setPolicy({ mode })
+              .then(() => toast(`Agents may now ${mode === "read-only" ? "only read" : mode} this document.`), failed);
           },
         )));
         const limits = [3, 10, 25, 0];
         const currentLimit = limits.includes(policy.maxOpenComments) ? policy.maxOpenComments : 10;
-        panel.append(row("Open comments", segmented(
+        if (!activeShareToken) panel.append(row("Open comments", segmented(
           limits.map((n) => ({ value: String(n) as string, label: n ? String(n) : "Any" })),
           String(currentLimit),
           (value) => {
-            void api(`/api/policy?doc=${encodeURIComponent(current ?? "")}&comments=${value}`, { method: "POST" })
-              .then(() => toast(value === "0" ? "Agents may leave any number of comments here." : `Each agent may have ${value} open comments here at a time.`));
+            void setPolicy({ comments: value })
+              .then(() => toast(value === "0" ? "Agents may leave any number of comments here." : `Each agent may have ${value} open comments here at a time.`), failed);
           },
         )));
-        panel.append(hint(
-          `Budgets are enforced by the server, not requested in a prompt: ${policy.maxInserts} characters inserted and ${policy.maxDeletes} deleted per agent session, and ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}. Agents can tighten these, never relax them.`,
-        ));
+        if (activeShareToken) {
+          panel.append(hint(`${policy.maxInserts} characters added and ${policy.maxDeletes} deleted per agent, ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}, locked sections: ${policy.lockedSections.join(", ") || "none"}.`));
+        } else {
+          panel.append(agentLimits({ markdown: ytext?.toString() ?? "", policy, usage, change: setPolicy, report: toast }));
+        }
+        panel.append(hint(t("The host enforces these limits. Each agent has its own budget here, until Quire restarts or you reset it. Agents can tighten limits, never relax them.")));
 
         panel.append(document.createElement("hr"));
         if (historyEnabled) {
@@ -1742,11 +1765,19 @@ function renderRail(): void {
     row.className = "revert-notice";
     row.setAttribute("role", "alert");
     const message = document.createElement("span");
-    message.textContent = revertNotice;
+    message.textContent = revertNotice.text;
     const dismiss = document.createElement("button");
     dismiss.textContent = "Dismiss";
     dismiss.onclick = () => { revertNotice = null; renderRail(); };
-    row.append(message, dismiss);
+    const buttons = document.createElement("div");
+    if (revertNotice.retry) {
+      const retry = document.createElement("button");
+      retry.textContent = "Try saving again";
+      retry.onclick = revertNotice.retry;
+      buttons.append(retry);
+    }
+    buttons.append(dismiss);
+    row.append(message, buttons);
     return row;
   })()];
   agentsEl.replaceChildren(

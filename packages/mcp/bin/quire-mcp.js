@@ -23,8 +23,9 @@ if (args.includes("--help") || args.includes("-h")) {
                       QUIRE_SHARE_TOKEN may be used instead to keep it out of arguments.
     --impolite        Do not yield when a human is editing the same passage
 
-  Agent connections are leashed by the document's own policy -- insert and delete
-  budgets, locked sections, propose-only mode -- enforced by the server, not by trust.
+  Agent connections are leashed by the document's own policy: insert and delete budgets,
+  locked sections, propose-only and read-only mode, and a limit on open comments. The host
+  checks each change before applying it, whichever client sent it.
 
   No account, no signup, no cloud service.
 `);

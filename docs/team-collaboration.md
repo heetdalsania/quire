@@ -87,8 +87,9 @@ An editor can revert surviving agent insertions after a confirmation and a self-
 name, then use **Restore** from the same panel, including after a refresh or restart.
 View/comment links cannot perform either action. Quire saves the restoration record
 before reporting success; keep persistent collaboration state enabled (the default).
-If saving fails after an edit, Quire reports an uncertain outcome; refresh and inspect the
-document before retrying.
+If the change applies but cannot be saved, the page says so and offers **Try saving again**, which
+does not change the document a second time. If the page cannot tell whether the change applied, for
+example because the connection dropped, check the document before trying again.
 The recorded name is not a verified identity, and revert does not reconstruct text
 the agent previously deleted. With `--agent-activity-log`, revert and restore add
 separate server-timestamped iteration entries. Pending suggestions remain under
@@ -169,6 +170,12 @@ start documents; links for some documents, comment links and view links cannot.
 that, the host refuses its next comment and tells it to wait for answers or resolve the ones that
 are done; replies do not count. Change the limit, or remove it, under **Agent leash > Open
 comments**. Agents can lower it but not raise it, and the same goes for every other agent limit.
+
+**Setting agent limits.** **Agent leash** in the Insight panel also sets how much each agent may
+add and delete, and which sections agents may not change. It shows what each agent has used, and
+**Reset what agents have used** gives them all a full budget again. Only the person running Quire
+can change these; people with a link can see them. [How agent limits work](./agent-limits.md)
+covers what they do and do not protect against.
 
 **Long documents and sharing everything.** A document with three or more headings shows an
 **Outline** in the sidebar; choose a heading to go to it. **Export > Whole vault** downloads every

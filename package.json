@@ -15,6 +15,7 @@
     "test:e2e": "playwright test",
     "test:watch": "vitest",
     "typecheck": "tsc --build --pretty && tsc --project tsconfig.web.json",
+    "benchmark": "npm run build && node scripts/benchmark.mjs",
     "verify": "npm run typecheck && npm test && npm run build:release && npm run check:release",
     "start": "node packages/cli/bin/quire.js",
     "build:release": "npm run build && node scripts/build-release.mjs",

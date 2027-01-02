@@ -7,13 +7,45 @@
 
 ### Agents, comments and new documents
 
+**If you rely on agent limits, update.** Every published version, 0.1.0-beta.1 to 0.1.0-beta.6, has
+gaps that are fixed below: `append_document` could write to disk in a propose-only document,
+locked sections were partly open, budgets restarted with each connection, and a refused
+replacement could delete text. Read-only mode did hold. `SECURITY.md` has the details.
+
+- A refused MCP edit no longer deletes text. `edit_document` sent a replacement as a deletion and
+  then an insertion, so when the insertion went over budget the original words were already gone.
+  Edits, suggestions and answers to assignments now reach the host as one change, accepted or
+  refused whole.
+- The host now enforces propose mode and locked sections. Only MCP `edit_document` checked them, so
+  `append_document`, `set_task` and any other agent client could write to disk in a propose-only
+  document or inside a locked section. In propose mode an agent's direct edit is refused, and so is
+  accepting its own suggestion. In a locked section nothing an agent sends may change the text, the
+  heading or where the section ends. People are unaffected.
+- Set both budgets, lock or unlock sections, see what each agent has used and reset it, under
+  **Agent leash** in the Insight panel. Refusals pointed there, but only the mode and the comment
+  limit could be changed.
+- A message such as "Budget saved." no longer takes clicks meant for the control it covers.
+- `POST /api/policy` refuses an unknown mode and an invalid budget with a 400. It stored any mode,
+  and ignored budgets. A stored mode Quire does not know now means read-only, and a stored number
+  that is not a whole one means the default; either used to act as no limit.
+- A locked section covers all of it. It ended at the next heading of any level, and at a
+  `# comment` in a code block, which left subsections and later paragraphs open to agents.
+- Agent budgets last until Quire restarts or a person resets them, per agent and per document. They
+  were kept with the connection, and a refused agent reconnects, so each refusal gave it a new one.
+- `append_document` and `set_task` make a suggestion in a propose-only document, and `set_task` does
+  so in a signed-off one, as `edit_document` does. `set_task` also finds the right line when
+  suggestions sit above it.
 - An agent could raise its own budgets, and an agent other than Quire's MCP tool could switch a
-  propose-only or read-only document back to edit: the host did not check changes to the agent
-  policy. It now refuses any agent change that loosens the mode, a budget, the comment limit or
-  the locked sections. Agents can still tighten them.
+  propose-only document back to edit: the host did not check changes to the agent policy. It now
+  refuses any agent change that loosens the mode, a budget, the comment limit or the locked
+  sections. Agents can still tighten them.
 - Each agent may have 10 open comments on a document at a time, enforced by the host. Replies
   do not count, resolving one makes room, and **Agent leash > Open comments** changes the limit
   or removes it. MCP `set_agent_policy` takes `max_open_comments`.
+- When reverting or restoring an agent's edits works but saving fails, Quire says so and offers
+  **Try saving again**. It said the action "may have applied", and trying again could also remove
+  what the agent wrote since. Repeating the same request now only finishes the save. The host also
+  tries the save again itself.
 - Start a document from the browser with **+** beside the search: blank, plan, meeting notes,
   decision record, brief for an agent, or any template in the vault's `templates/` folder.
 

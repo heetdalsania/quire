@@ -1,5 +1,6 @@
 export * from "./attribution.js";
 export * from "./provenance.js";
+export * from "./headings.js";
 export * from "./policy.js";
 export * from "./replay.js";
 export * from "./store.js";

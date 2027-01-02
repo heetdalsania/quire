@@ -12,6 +12,7 @@ tools/recorder/frames/
 tools/recorder/output/
 playwright-report/
 test-results/
+benchmark-results/
 
 # Release bundle, assembled by scripts/build-release.mjs
 packages/cli/dist/
