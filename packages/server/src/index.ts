@@ -4,3 +4,4 @@ export { changeTask, isDay, locateTask, ownedBy, parseTasks, stateWhenFinished, 
 export type { ActivityEvent } from "./activity.js";
 export { checkInstructions, isInstructionFile, type InstructionFinding } from "./instructions.js";
 export { type Claim, SectionClaims } from "./claims.js";
+export { type WorkItem } from "./work.js";

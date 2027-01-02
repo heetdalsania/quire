@@ -147,7 +147,7 @@ export function writeTask(text: Y.Text, start: number, source: string, next: str
 /** The name others would type after @ to mean this person: the first word of their name. */
 export const handleOf = (name: string): string => name.trim().split(/\s/)[0]!.replace(/^@/, "");
 
-const isAmong = (list: string[], name: string): boolean => {
+export const isAmong = (list: string[], name: string): boolean => {
   const wanted = handleOf(name).toLowerCase();
   return list.some((entry) => entry.toLowerCase() === wanted);
 };
