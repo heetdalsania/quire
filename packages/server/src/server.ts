@@ -1,6 +1,6 @@
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { type IncomingMessage, type Server, createServer } from "node:http";
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { basename, extname, join, normalize } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import {
@@ -43,6 +43,7 @@ import {
 import { ExecRefused, formatResult, runBlock, supportedLanguages } from "./exec.js";
 import { collectReceipt, renderReceipt } from "./receipt.js";
 import { ClaimError, DEFAULT_MINUTES, MAX_MINUTES, SectionClaims } from "./claims.js";
+import { workFor } from "./work.js";
 import { isLocalOwnerRequest, isRequestAllowed, isSafeDocPath } from "./security.js";
 import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
 import { searchDocuments, searchVault } from "./search.js";
@@ -104,6 +105,13 @@ const MIME: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
 };
 
+/** Under the minute after which many clients give up on a request. */
+const MAX_WAIT_S = 50;
+/** Changes that were not recorded as activity are still seen this soon. */
+const RECHECK_MS = 10_000;
+const SETTLE_MS = 500;
+const MAX_WAITING = 64;
+
 export class QuireServer {
   /** Capability links. Ephemeral unless an explicit private store is configured. */
   readonly shares: ShareRegistry;
@@ -115,6 +123,8 @@ export class QuireServer {
   private roomSweep: NodeJS.Timeout | null = null;
   private readonly ledgers = new WeakMap<DocHandle, BudgetLedger>();
   private readonly claimed = new WeakMap<DocHandle, SectionClaims>();
+  /** Agents waiting for something to do, each ended by calling it. */
+  private readonly waiting = new Set<() => void>();
   private readonly pendingAgentEdits = new Map<string, Set<string>>();
   /** What the host observed happening, newest last. See ActivityLog. */
   readonly activity: ActivityLog;
@@ -324,6 +334,28 @@ export class QuireServer {
     let claims = this.claimed.get(handle);
     if (!claims) this.claimed.set(handle, claims = new SectionClaims());
     return claims;
+  }
+
+  /** Until something happens in the vault, the time is up, or whoever is waiting has gone. */
+  private somethingHappens(res: ServerResponse, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        stop();
+        res.off("close", end);
+        this.waiting.delete(end);
+        resolve();
+      };
+      let timer = setTimeout(end, ms);
+      // A moment later rather than at once, so someone typing does not mean a look per keystroke.
+      const stop = this.activity.onRecord(() => {
+        stop();
+        clearTimeout(timer);
+        timer = setTimeout(end, Math.min(ms, SETTLE_MS));
+      });
+      res.on("close", end);
+      this.waiting.add(end);
+    });
   }
 
   /** What agents have used of their budgets, by the name each registered in the document. */
@@ -601,6 +633,28 @@ export class QuireServer {
       res.setHeader("Cache-Control", "no-store");
       const claims = Object.fromEntries(visibleFiles().map((path) => [path, this.claims(path).list()] as const).filter(([, held]) => held.length > 0));
       return json({ presence: this.presence(share?.path ?? null), claims });
+    }
+
+    if (url.pathname === "/api/work" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      const input = await readBody(req, 262_144).then((body) => JSON.parse(body) as Record<string, unknown>).catch(() => null);
+      const { agentId, name } = input ?? {};
+      if (!input || typeof agentId !== "string" || typeof name !== "string" || !agentId || !name || agentId.length > 100 || name.length > 80) {
+        return json({ error: "agentId and name are required" }, 400);
+      }
+      const known = new Set(Array.isArray(input.known) ? input.known : []);
+      const until = Date.now() + Math.min(Math.max(Number(input.wait) || 0, 0), MAX_WAIT_S) * 1000;
+      for (;;) {
+        // A link can be revoked while its holder waits, and then it covers nothing.
+        const allowed = owner || this.shares.resolve(shareToken) !== null;
+        if (!allowed) return json({ error: "A valid Quire share link is required." }, 403);
+        const items = workFor(visibleFiles().map((path) => this.vault.getDoc(path)), agentId, name);
+        const left = until - Date.now();
+        const answer = left <= 0 || this.closing || this.waiting.size >= MAX_WAITING || items.some((item) => !known.has(item.key));
+        if (answer) return json({ items });
+        await this.somethingHappens(res, Math.min(left, RECHECK_MS));
+        if (res.destroyed) return;
+      }
     }
 
     if (url.pathname === "/api/claims" && req.method === "POST") {
@@ -1497,6 +1551,7 @@ export class QuireServer {
     // accepted, and each of those would hold shutdown open: Ctrl+C on a host with
     // teammates' tabs open waited half a minute, or for good.
     this.closing = true;
+    for (const end of [...this.waiting]) end();
     await this.conversations.close();
     for (const stream of this.eventStreams.keys()) stream.end();
     this.eventStreams.clear();

@@ -190,6 +190,10 @@ and answers each in the thread, or proposes new wording as a suggestion. The fir
 a comment given to any agent takes it over, so two agents do not do the same work. An agent can
 resolve a comment only if it was given that comment or wrote it.
 
+To have an agent pick work up as you hand it out, ask it to call `wait_for_work` and to call it again
+after each piece of work. It returns when there is a new comment, reply or task for that agent. The
+agent is running for as long as it waits, so its own usage limits still apply.
+
 **Tasks.** Write work as Markdown checkboxes and assign it with `@name`:
 
 ```markdown

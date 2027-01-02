@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createHash, randomBytes } from "node:crypto";
-import { type ActivityEvent, type Claim, type VaultTask, changeTask, checkInstructions, isInstructionFile, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
+import { type ActivityEvent, type WorkItem, type Claim, type VaultTask, changeTask, checkInstructions, isInstructionFile, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
@@ -257,6 +257,25 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Quire server returned ${res.status}`);
     return ((await res.json()) as { files: string[] }).files;
+  };
+
+  const api = async <T>(path: string, params: Record<string, string | undefined> = {}): Promise<T> => {
+    const url = new URL(path, options.serverUrl);
+    for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
+    if (options.shareToken) url.searchParams.set("share", options.shareToken);
+    const res = await fetch(url);
+    const body = (await res.json()) as T & { error?: string };
+    if (!res.ok) throw new Error(body.error ?? `Quire host returned ${res.status}`);
+    return body;
+  };
+
+  const post = async <T>(path: string, body: Record<string, unknown>): Promise<T> => {
+    const url = new URL(path, options.serverUrl);
+    if (options.shareToken) url.searchParams.set("share", options.shareToken);
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const answer = (await res.json().catch(() => ({}))) as T & { error?: string };
+    if (!res.ok) throw new Error(answer.error ?? `Quire host returned ${res.status}`);
+    return answer;
   };
 
   const server = new McpServer({ name: "quire", version: VERSION });
@@ -785,6 +804,47 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
+  /** What wait_for_work has already handed over, so each thing is given out once. */
+  let handedOver = new Set<string>();
+
+  server.registerTool(
+    "wait_for_work",
+    {
+      title: "Wait for work",
+      description:
+        "Wait until someone gives you something to do: a comment assigned to you or to any agent, a " +
+        "new reply on one of yours, or a task with your @name, including one sent back. Returns as " +
+        "soon as there is something you have not been given yet, or says there is nothing when the " +
+        "time is up. Call it again to keep waiting. Use list_assignments and list_tasks to see " +
+        "everything that is still open.",
+      inputSchema: {
+        seconds: z.number().int().min(1).max(600).optional().describe("How long to wait, 50 by default. Some clients stop a tool after 60."),
+      },
+    },
+    guard(async ({ seconds }: { seconds?: number | undefined }) => {
+      const until = Date.now() + (seconds ?? 50) * 1000;
+      for (;;) {
+        const wait = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+        const { items } = await post<{ items: WorkItem[] }>("/api/work", { agentId: author.id, name: options.agentName, known: [...handedOver], wait: Math.min(wait, 50) });
+        const fresh = items.filter((item) => !handedOver.has(item.key));
+        // Forget what is gone, so that the same task sent back counts as new.
+        handedOver = new Set(items.map((item) => item.key));
+        if (fresh.length > 0) {
+          const lines: string[] = [];
+          for (const item of fresh) {
+            if (item.kind === "task") { lines.push(`${item.path}:${item.line}: ${item.source}`); continue; }
+            const thread = new CommentStore((await join(item.path)).doc).list().find((t) => t.id === item.id);
+            if (thread) lines.push(`${item.path} :: ${describeThread(thread)}`);
+          }
+          if (lines.length > 0) return ok(lines.join("\n"));
+        }
+        if (Date.now() >= until) return ok("Nothing new yet. Call wait_for_work again to keep waiting.");
+        // A host with too many agents waiting answers at once. Do not ask it again at once.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }),
+  );
+
   server.registerTool(
     "answer_assignment",
     {
@@ -895,16 +955,6 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
-  const api = async <T>(path: string, params: Record<string, string | undefined> = {}): Promise<T> => {
-    const url = new URL(path, options.serverUrl);
-    for (const [key, value] of Object.entries(params)) if (value) url.searchParams.set(key, value);
-    if (options.shareToken) url.searchParams.set("share", options.shareToken);
-    const res = await fetch(url);
-    const body = (await res.json()) as T & { error?: string };
-    if (!res.ok) throw new Error(body.error ?? `Quire host returned ${res.status}`);
-    return body;
-  };
-
   server.registerTool(
     "list_tasks",
     {
@@ -1006,15 +1056,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
-  const claimRequest = async (body: Record<string, unknown>): Promise<void> => {
-    const url = new URL("/api/claims", options.serverUrl);
-    if (options.shareToken) url.searchParams.set("share", options.shareToken);
-    const res = await fetch(url, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, agentId: author.id, name: author.name }),
-    });
-    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Quire host returned ${res.status}`);
-  };
+  const claimRequest = (body: Record<string, unknown>): Promise<unknown> => post("/api/claims", { ...body, agentId: author.id, name: author.name });
 
   server.registerTool(
     "claim_section",
