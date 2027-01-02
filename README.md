@@ -59,7 +59,7 @@ itself. For a workshop or hackathon with remote people and agents, follow the
 
 ## Where it sits
 
-Plenty of tools do two of these. Quire is the one that does all three.
+Which of these a tool does, from its own documentation in January 2027. Corrections are welcome.
 
 | | Multiplayer | Agent-native | Plain files |
 |---|:---:|:---:|:---:|
@@ -67,9 +67,13 @@ Plenty of tools do two of these. Quire is the one that does all three.
 | Obsidian · SilverBullet · Logseq | ❌ | ~ | ✅ |
 | [SoloMD](https://github.com/zhitongblog/solomd) | ❌ | ✅ | ✅ |
 | [CollabMD](https://github.com/andes90/collabmd) | ✅ | ❌ | ✅ |
+| [Muesli](https://github.com/muesli-dot-md/muesli) | ✅ | ✅ | ✅ |
 | **Quire** | ✅ | ✅ | ✅ |
 
-The difference that matters: in Quire the agent is a peer in the *same CRDT session* you are typing
+Muesli is the closest of these. Its self-hosted server uses Postgres, Redis and single sign-on. Quire
+is one command on your own computer, with no accounts.
+
+In Quire the agent is a peer in the *same CRDT session* you are typing
 in — visible cursor, attributed spans, separately revertable — rather than a batch process whose
 diff you read afterwards.
 
