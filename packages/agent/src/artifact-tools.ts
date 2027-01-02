@@ -31,7 +31,8 @@ const revision = (source: string) => createHash("sha256").update(source).digest(
 /** Per-turn access to the active artifact. Native shell/model permissions are separate. */
 export function artifactTools(vault: Vault, room: AgentRoom, threadId: string, author: Author, budget: AgentBudget, signal: AbortSignal, privateIds: string[] = []): ConversationTools {
   const context: ToolContext = { handle: room.handle, threadId, author, budget, signal,
-    model: null, active: true, snapshot: "", humanCursors: () => room.humanCursors() };
+    model: null, active: true, snapshot: "", humanCursors: () => room.humanCursors(),
+    claims: () => room.claimsAgainst?.(author.id) ?? [] };
   let readRevision: string | null = null;
   const ensureActive = () => {
     signal.throwIfAborted();

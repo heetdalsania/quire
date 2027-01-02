@@ -457,16 +457,32 @@ export function brokenContract(
   return null;
 }
 
+/** A section one agent is working on. Others leave it alone until then; people need not. */
+export interface ClaimedSection {
+  heading: string;
+  name: string;
+  /** When the claim runs out, in milliseconds. */
+  until: number;
+}
+
+export const minutesLeft = (until: number): number => Math.max(1, Math.ceil((until - Date.now()) / 60_000));
+
+/** Which other agent's section a change would alter, in words, or null. */
+export function brokenClaim(before: Y.Text | string, after: Y.Text | string, claims: ClaimedSection[]): string | null {
+  const taken = claims.find((c) => changedLockedSection(before, after, [c.heading]) !== null);
+  return taken ? `${taken.name} is working on "${taken.heading}" for up to ${minutesLeft(taken.until)} more minutes. Work on another section, or try again later.` : null;
+}
+
 /**
  * Why a document with a mode, locks or a contract to keep must refuse this agent update.
  *
  * The update is tried on a copy and judged by what it did, so it does not matter which tool
  * or client produced it. Null means it may be applied.
  */
-export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
+export function brokenLimit(doc: Y.Doc, update: Uint8Array, claims: ClaimedSection[] = []): string | null {
   const policy = readPolicy(doc);
   // Read-only refuses everything elsewhere, and an ordinary document should not pay for a copy.
-  const restricted = policy.lockedSections.length > 0 || policy.onlySections.length > 0 || policy.keep.length > 0;
+  const restricted = claims.length > 0 || policy.lockedSections.length > 0 || policy.onlySections.length > 0 || policy.keep.length > 0;
   if (policy.mode === "read-only" || (policy.mode === "edit" && !restricted)) return null;
   const copy = new Y.Doc();
   try {
@@ -479,7 +495,7 @@ export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
     if (policy.mode !== "edit" && committedText(after) !== committedText(before)) {
       return "Agents can only propose changes to this document. Send the edit as a suggestion for a person to accept.";
     }
-    return brokenContract(before, after, policy);
+    return brokenContract(before, after, policy) ?? brokenClaim(before, after, claims);
   } catch {
     return "This edit could not be read, so it was not applied.";
   } finally {

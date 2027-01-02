@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createHash, randomBytes } from "node:crypto";
-import { type ActivityEvent, type VaultTask, changeTask, checkInstructions, isInstructionFile, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
+import { type ActivityEvent, type Claim, type VaultTask, changeTask, checkInstructions, isInstructionFile, isDay, locateTask, stateWhenFinished, writeTask } from "@quire/server";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
@@ -16,10 +16,12 @@ import {
   committedText,
   committedToFull,
   insertAttributed,
+  headingName,
   isRangeLocked,
   KEPT_KINDS,
   type KeptKind,
   lockedMessage,
+  minutesLeft,
   knownAuthors,
   pendingSuggestions,
   proposeDelete,
@@ -134,18 +136,55 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     return { refused: null };
   };
 
+  const sessions = new Map<string, AgentSession>();
+  /** Each section as this agent last saw it, by document. */
+  const seen = new Map<string, Map<string, string>>();
+
+  const bySection = (markdown: string): Map<string, string> => {
+    const found = sections(markdown);
+    const out = new Map([["", markdown.slice(0, found[0]?.from ?? markdown.length)]]);
+    for (const { heading, from, to } of found) {
+      let key = headingName(heading);
+      while (out.has(key)) key += " again";
+      out.set(key, markdown.slice(from, to));
+    }
+    return out;
+  };
+
+  /**
+   * Whether the text around an edit had changed since this agent read it.
+   *
+   * The exact words it replaces are still there, or the edit would have failed. What they now
+   * sit beside may say something else, and an agent works from what it remembers.
+   */
+  const changedSinceRead = (path: string, before: string, after: string): string => {
+    const known = seen.get(path);
+    if (!known) return "";
+    const was = bySection(before);
+    const stale: string[] = [];
+    for (const [key, text] of bySection(after)) {
+      if (was.get(key) === text) continue;
+      if (known.has(key) && known.get(key) !== was.get(key)) stale.push(key);
+      known.set(key, text);
+    }
+    if (stale.length === 0) return "";
+    const name = sections(after).find((s) => headingName(s.heading) === stale[0])?.heading;
+    return ` ${name ? `"${name}"` : "The start of the document"} had changed since you read it. Read the document again and check that your edit still fits.`;
+  };
+
   /**
    * Make a change the host judges as one update.
    *
    * The host accepts or refuses whole updates, and each Yjs transaction sends its own. A
    * replacement sent as a deletion and then an insertion can have only its deletion accepted,
    * which loses the words it was meant to replace. Nested transactions join the outer one.
+   * Returns a warning for the agent if what it changed was not as it last read it.
    */
-  const atomically = (session: AgentSession, change: () => void): void => {
+  const atomically = (session: AgentSession, change: () => void): string => {
+    const before = session.text.toString();
     session.doc.transact(change, authorOrigin(author.id));
+    return changedSinceRead(session.path, before, session.text.toString());
   };
-
-  const sessions = new Map<string, AgentSession>();
 
   /**
    * Join a document's live session, reusing an existing one.
@@ -195,6 +234,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       return (error as Error).message;
     }
     const notices = session.notices.splice(0);
+    // What this agent remembers now includes an edit that did not land.
+    if (notices.length > 0) seen.delete(session.path);
     // One refused edit can be refused twice, once per update it took; say it once.
     return notices.length > 0 ? [...new Set(notices)].join(" ") : null;
   };
@@ -252,6 +293,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const session = await join(path);
       const content = committed_only ? committedText(session.text) : session.text.toString();
       session.markReadSucceeded();
+      seen.set(path, bySection(session.text.toString()));
       return ok(content);
     }),
   );
@@ -292,7 +334,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const suggestionId = how.suggestion;
 
       session.announce({ anchor: first, head: first + old_text.length });
-      atomically(session, () => {
+      const stale = atomically(session, () => {
         const runId = session.beginRun("edit_document", reason ?? null, model);
         if (suggestionId) {
           // Show both sides: the removal is proposed, the replacement sits beside it.
@@ -313,11 +355,11 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       const refused = await refusals(session);
       if (refused) return fail(refused);
 
-      if (how.because) return ok(how.because);
+      if (how.because) return ok(how.because + stale);
       return ok(
-        suggestionId
+        (suggestionId
           ? `Proposed change to ${path} as suggestion ${suggestionId}. It is visible in the editor and awaiting review; the file on disk is unchanged.`
-          : `Applied edit to ${path}. Visible live to every connected editor and written to disk.`,
+          : `Applied edit to ${path}. Visible live to every connected editor and written to disk.`) + stale,
       );
     }),
   );
@@ -964,18 +1006,66 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     }),
   );
 
+  const claimRequest = async (body: Record<string, unknown>): Promise<void> => {
+    const url = new URL("/api/claims", options.serverUrl);
+    if (options.shareToken) url.searchParams.set("share", options.shareToken);
+    const res = await fetch(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, agentId: author.id, name: author.name }),
+    });
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Quire host returned ${res.status}`);
+  };
+
+  server.registerTool(
+    "claim_section",
+    {
+      title: "Claim a section",
+      description:
+        "Say you are working on a section, before a longer piece of work in a document other agents " +
+        "are in. The host then refuses other agents' edits there, and in the smaller headings under " +
+        "it, until you release it or the time runs out. People can always edit. If another agent " +
+        "has it, take a different section.",
+      inputSchema: {
+        path: z.string(),
+        heading: z.string().describe("The section's heading, without the # marks."),
+        note: z.string().max(200).optional().describe("What you are doing there, for others to read."),
+        minutes: z.number().int().min(1).max(120).optional().describe("How long you need, 15 by default. Claim again to extend it."),
+      },
+    },
+    guard(async ({ path, heading, note, minutes }: { path: string; heading: string; note?: string | undefined; minutes?: number | undefined }) => {
+      await claimRequest({ path, heading, action: "claim", ...(note ? { note } : {}), ...(minutes ? { minutes } : {}) });
+      return ok(`"${heading}" is yours for ${minutes ?? 15} minutes. Other agents' edits there are refused. Release it when you are done.`);
+    }),
+  );
+
+  server.registerTool(
+    "release_section",
+    {
+      title: "Release a section",
+      description: "Let other agents edit a section you claimed.",
+      inputSchema: { path: z.string(), heading: z.string() },
+    },
+    guard(async ({ path, heading }: { path: string; heading: string }) => {
+      await claimRequest({ path, heading, action: "release" });
+      return ok(`"${heading}" is released.`);
+    }),
+  );
+
   server.registerTool(
     "who_is_here",
     {
       title: "Who is here",
-      description: "People and agents currently present in each document, by their self-reported names.",
+      description: "People and agents currently present in each document, by their self-reported names, and the sections agents have claimed.",
       inputSchema: {},
     },
     guard(async () => {
-      const body = await api<{ presence: Record<string, Array<{ name: string; kind: string }>> }>("/api/presence");
-      const entries = Object.entries(body.presence);
-      if (entries.length === 0) return ok("Nobody else is connected.");
-      return ok(entries.map(([path, people]) => `${path}: ${people.map((p) => `${p.name}${p.kind === "agent" ? " (agent)" : ""}`).join(", ")}`).join("\n"));
+      const body = await api<{ presence: Record<string, Array<{ name: string; kind: string }>>; claims?: Record<string, Claim[]> }>("/api/presence");
+      const lines = Object.entries(body.presence)
+        .map(([path, people]) => `${path}: ${people.map((p) => `${p.name}${p.kind === "agent" ? " (agent)" : ""}`).join(", ")}`);
+      for (const [path, claims] of Object.entries(body.claims ?? {})) {
+        for (const c of claims) lines.push(`${path}: ${c.name} is working on "${c.heading}" for up to ${minutesLeft(c.until)} more minutes${c.note ? `: ${c.note}` : ""}`);
+      }
+      return ok(lines.join("\n") || "Nobody else is connected.");
     }),
   );
 

@@ -693,6 +693,9 @@ body.focus-mode #preview > * { margin-left: auto; margin-right: auto; }
   border: 1px solid var(--rule); border-radius: var(--r-sm); background: var(--base); color: var(--text);
 }
 .agent-usage { margin: 0 0 8px; padding: 0; list-style: none; font-size: 11.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.held-sections { margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
+.held-sections li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.held-sections span { min-width: 0; overflow-wrap: anywhere; }
 .agent-limits button[aria-disabled="true"] { opacity: 0.55; }
 .agent-limits fieldset { max-height: 190px; overflow-y: auto; margin: 14px 0 0; padding: 0; border: 0; }
 .agent-limits legend { padding: 0 0 5px; font-size: 12.5px; color: var(--subtle); }

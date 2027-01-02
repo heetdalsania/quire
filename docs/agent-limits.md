@@ -49,6 +49,19 @@ List numbering is ignored.
 Without a contract, nothing is refused, but when an agent's edit changes or removes one of these,
 Activity says which.
 
+## Several agents at once
+
+Merging stops two agents overwriting each other. It does not stop them doing the same work twice. An
+agent can call `claim_section` before a longer piece of work. Until it calls `release_section` or its
+time runs out, 15 minutes unless it asks for up to 120, the host refuses other agents' edits and
+suggestions in that section and under it. People are never kept out, and the person running Quire
+can end a claim in the Insight panel. An agent holds at most five sections in a document. Claims are
+kept in memory, so restarting Quire ends them.
+
+An agent works from what it last read. When `edit_document` changes a section that someone else has
+changed since then, the edit still goes in, because the exact words it replaces are there, and the
+reply tells the agent to read the document again.
+
 ## The rules
 
 | Rule | Enforced by | Proved by |
@@ -60,6 +73,7 @@ Activity says which.
 | Only the chosen sections change, by edit or suggestion | Host | `packages/server/test/agent-limits.test.ts`: "keeps everything outside the sections agents may change" |
 | What must be kept is still there, in order | Host | `packages/server/test/agent-limits.test.ts`: "does not let an agent lose what it must keep" |
 | A contract that cannot be read stops agents | Host | `packages/server/test/agent-limits.test.ts`: "cannot be relaxed by an agent, or broken with something unreadable" |
+| One agent's claimed section is closed to the others | Host | `packages/mcp/test/claims.test.ts`: "keeps another agent out of a claimed section until it is released, and never a person" |
 | Edits sent out of order are judged too | Host | `packages/server/test/agent-limits.test.ts`: "cannot be got round by sending edits out of order" |
 | Budgets do not restart when an agent reconnects | Host | `packages/server/test/agent-limits.test.ts`: "are not renewed by reconnecting" |
 | Each agent has its own budget in each document | Host | `packages/server/test/agent-limits.test.ts`: "belong to one agent on one document" |
@@ -73,7 +87,8 @@ Activity says which.
 ## What this does not protect against
 
 - **Someone hostile with an edit link.** A connection says whether it is an agent. One that does not
-  is treated as a person. An agent that changes its ID gets a new budget. The link is the lock.
+  is treated as a person. An agent that changes its ID gets a new budget, and
+  one that uses another's ID gets its claims. The link is the lock.
 - **Changes outside Quire.** An agent with access to the folder can edit the file directly. Quire
   merges that like any change on disk.
 - **People.** Anyone who can edit may change a locked section, or accept a suggestion made in error.

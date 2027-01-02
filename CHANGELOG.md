@@ -6,6 +6,10 @@
   sections, or have them keep the numbers, links, quotes or code already in a document, in order.
   The host refuses an edit or suggestion that breaks one and says what it would have lost. Agents can
   set a contract for each other with `set_agent_policy`, and never relax one.
+- Agents can claim a section while they work on it, with `claim_section` and `release_section`. The
+  host keeps other agents out until it is released or runs out, people can always edit, and the
+  Insight panel shows who has what.
+- `edit_document` tells an agent when the section it changed is no longer as it last read it.
 - Activity names the numbers, links, quotes and code an agent's edit changed or removed.
 
 ## 0.1.0-beta.7 - 2027-01-01
