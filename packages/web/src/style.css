@@ -503,6 +503,7 @@ button.revert:hover { border-color: color-mix(in srgb, var(--remove) 50%, transp
 .revert-history { display: grid; gap: 6px; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 12px; overflow-wrap: anywhere; }
 .revert-history button { justify-self: start; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 5px 9px; cursor: pointer; }
 .revert-notice { display: grid; gap: 6px; padding: 9px 10px; margin-bottom: 8px; border: 1px solid var(--rule); border-left: 3px solid var(--remove); border-radius: 4px; font-size: 12px; line-height: 1.45; }
+.revert-notice div { display: flex; flex-wrap: wrap; gap: 6px; }
 .revert-notice button { justify-self: start; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); color: var(--text); padding: 5px 9px; cursor: pointer; }
 #revert-dialog { width: min(440px, calc(100vw - 24px)); padding: 24px; border: 1px solid var(--rule); border-radius: 8px; background: var(--base); color: var(--text); }
 #revert-dialog::backdrop { background: rgb(0 0 0 / 35%); }

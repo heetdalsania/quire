@@ -46,7 +46,7 @@ import { isLocalOwnerRequest, isRequestAllowed, isSafeDocPath } from "./security
 import { ShareRegistry, type Share, type ShareRole } from "./sharing.js";
 import { searchDocuments, searchVault } from "./search.js";
 import { Room } from "./room.js";
-import { listReverts, restoreAgentEdits, revertAgentEdits } from "./reverts.js";
+import { appliedRequest, listReverts, restoreAgentEdits, revertAgentEdits, type RevertSummary } from "./reverts.js";
 import { ActivityLog } from "./activity.js";
 import { checkInstructions, isInstructionFile } from "./instructions.js";
 import { byDueDate, changeTask, isDay, locateTask, ownedBy, parseTasks, stateWhenFinished, writeTask, type TaskState } from "./tasks.js";
@@ -875,42 +875,46 @@ export class QuireServer {
       if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
       if (!owner && share?.role !== "edit") return json({ error: "An Edit link is required" }, 403);
       if (this.opts.persist === false) return json({ error: "Reversible edits require persistent collaboration state" }, 409);
-      let mutated = false;
+      let record: RevertSummary | null = null;
       try {
         const input = JSON.parse(await readBody(req, 4096));
         if (typeof input?.doc !== "string" || !isSafeDocPath(input.doc)) throw new Error("Invalid document path");
         if (!allows(input.doc)) return;
         if (!this.vault.list().includes(input.doc)) return json({ error: "Document not found" }, 404);
         if (typeof input.actor !== "string" || !/^[^\r\n|`\x00-\x1f]{2,80}$/.test(input.actor.trim())) throw new Error("Enter your name for the audit record");
+        const request: unknown = input.request;
+        if (request !== undefined && (typeof request !== "string" || !/^[\w-]{8,64}$/.test(request))) throw new Error("Invalid request ID");
+        const action: unknown = input.action;
+        if (action !== "revert" && action !== "restore") throw new Error("Invalid revert action");
         const actor = input.actor.trim();
         const handle = this.vault.getDoc(input.doc);
-        const protectedStart = this.protectedStart(input.doc);
-        if (input.action === "revert") {
-          if (typeof input.agentId !== "string") throw new Error("Invalid agent");
-          const agent = knownAuthors(handle.doc)[input.agentId];
-          if (!agent || agent.kind !== "agent") throw new Error("Unknown agent");
-          this.keep(() => this.versions?.save(input.doc, handle.getContent(), "revert"));
-          const record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart);
-          mutated = true;
-          this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);
-          this.activity.record({ kind: "revert", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Reverted ${record.chars} characters by ${agent.name}`, deleted: record.chars });
-          await this.vault.persistDocumentNow(input.doc);
-          if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
-          return json({ record });
+        // Asked again after a failed save, or a lost answer: only the saving is left to do.
+        record = request ? appliedRequest(handle, action, request) : null;
+        if (!record) {
+          const protectedStart = this.protectedStart(input.doc);
+          if (action === "revert") {
+            if (typeof input.agentId !== "string") throw new Error("Invalid agent");
+            const agent = knownAuthors(handle.doc)[input.agentId];
+            if (!agent || agent.kind !== "agent") throw new Error("Unknown agent");
+            this.keep(() => this.versions?.save(input.doc, handle.getContent(), "revert"));
+            record = revertAgentEdits(handle, input.agentId, agent.name, actor, protectedStart, request);
+            this.appendRevertAudit(actor, "REVERT", input.doc, agent.name, record.chars, record.id);
+            this.activity.record({ kind: "revert", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Reverted ${record.chars} characters by ${agent.name}`, deleted: record.chars });
+          } else {
+            if (typeof input.id !== "string") throw new Error("Invalid revert ID");
+            record = restoreAgentEdits(handle, input.id, actor, protectedStart, request);
+            this.appendRevertAudit(actor, "RESTORE", input.doc, record.agentName, record.chars, record.id);
+            this.activity.record({ kind: "restore", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Restored ${record.chars} characters by ${record.agentName}`, inserted: record.chars });
+          }
         }
-        if (input.action === "restore") {
-          if (typeof input.id !== "string") throw new Error("Invalid revert ID");
-          const record = restoreAgentEdits(handle, input.id, actor, protectedStart);
-          mutated = true;
-          this.appendRevertAudit(actor, "RESTORE", input.doc, record.agentName, record.chars, record.id);
-          this.activity.record({ kind: "restore", path: input.doc, actor, actorKind: "human", via: "browser", detail: `Restored ${record.chars} characters by ${record.agentName}`, inserted: record.chars });
-          await this.vault.persistDocumentNow(input.doc);
-          if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
-          return json({ record });
-        }
-        throw new Error("Invalid revert action");
+        await this.vault.persistDocumentNow(input.doc);
+        if (this.opts.agentActivityLog) await this.vault.persistDocumentNow(this.opts.agentActivityLog);
+        return json({ applied: true, saved: true, record });
       } catch (error) {
-        if (mutated) return json({ error: "Action may have applied but could not be saved. Refresh and inspect the document before retrying." }, 500);
+        if (record) {
+          console.error(`[quire] could not save a revert or restore: ${error instanceof Error ? error.message : String(error)}`);
+          return json({ applied: true, saved: false, record, error: "The change was applied but could not be saved, so it may be lost if Quire stops. Check the disk on the computer running Quire, then try saving again." }, 500);
+        }
         return json({ error: error instanceof SyntaxError ? "Invalid request body" : error instanceof Error ? error.message : "Revert failed" }, 400);
       }
     }
