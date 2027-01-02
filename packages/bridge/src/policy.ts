@@ -1,5 +1,6 @@
 import * as Y from "yjs";
-import { committedText } from "./attribution.js";
+import { acceptedText, committedText } from "./attribution.js";
+import { firstLostOrMoved, isKeptKind, KEPT_KINDS, type KeptKind } from "./facts.js";
 import { headingLines, headings } from "./headings.js";
 
 /**
@@ -37,6 +38,16 @@ export interface AgentPolicy {
    */
   lockedSections: string[];
   /**
+   * The only sections agents may change, matched like locked ones. Everything else has to come
+   * out of an edit exactly as it went in. Empty means agents may change any section.
+   */
+  onlySections: string[];
+  /**
+   * What has to survive an agent's edit wherever it is: the numbers, links, quotes or code
+   * already in the document, in the same order. Adding more is fine.
+   */
+  keep: KeptKind[];
+  /**
    * Unresolved comments one agent may have open on the document; 0 means no limit.
    *
    * Agents comment far more readily than people, and a page of agent comments is a page
@@ -52,6 +63,8 @@ export const DEFAULT_POLICY: AgentPolicy = {
   // work; runaway insertion is merely noisy and is trivially reverted by author.
   maxDeletes: 2_000,
   lockedSections: [],
+  onlySections: [],
+  keep: [],
   maxOpenComments: 10,
 };
 
@@ -64,7 +77,8 @@ export const isAgentMode = (value: unknown): value is AgentMode => typeof value 
  *
  * Any client can write this map, and a value that is not understood must not count as
  * permission: compared with a budget, a word or NaN would never be exceeded. A mode nobody
- * knows is read-only, and a number that is not a whole one is the default.
+ * knows is read-only, and a number that is not a whole one is the default. So is a contract that
+ * cannot be read: guessing at what it allowed would be guessing at permission.
  */
 export function readPolicy(doc: Y.Doc): AgentPolicy {
   const stored = doc.getMap<unknown>(POLICY_KEY);
@@ -74,11 +88,18 @@ export function readPolicy(doc: Y.Doc): AgentPolicy {
   };
   const mode = stored.get("mode") ?? DEFAULT_POLICY.mode;
   const locked = stored.get("lockedSections");
+  const only = stored.get("onlySections") ?? [];
+  const keep = stored.get("keep") ?? [];
+  const onlyReads = Array.isArray(only) && only.every((s) => typeof s === "string");
+  const keepReads = Array.isArray(keep) && keep.every(isKeptKind);
   return {
-    mode: isAgentMode(mode) ? mode : "read-only",
+    mode: isAgentMode(mode) && onlyReads && keepReads ? mode : "read-only",
     maxInserts: count("maxInserts"),
     maxDeletes: count("maxDeletes"),
     lockedSections: Array.isArray(locked) ? locked.filter((s): s is string => typeof s === "string") : [],
+    onlySections: onlyReads ? only : [],
+    // In one order, so the same choice always reads the same.
+    keep: keepReads ? KEPT_KINDS.filter((kind) => keep.includes(kind)) : [],
     maxOpenComments: count("maxOpenComments"),
   };
 }
@@ -99,6 +120,9 @@ export function loosenedBy(before: AgentPolicy, after: AgentPolicy): string[] {
   if (after.maxDeletes > before.maxDeletes) out.push("delete budget");
   if (limitOf(after.maxOpenComments) > limitOf(before.maxOpenComments)) out.push("open comment limit");
   if (before.lockedSections.some((s) => !after.lockedSections.includes(s))) out.push("locked sections");
+  const allowed = new Set(before.onlySections.map(headingName));
+  if (allowed.size > 0 && (after.onlySections.length === 0 || after.onlySections.some((s) => !allowed.has(headingName(s))))) out.push("sections it may change");
+  if (before.keep.some((kind) => !after.keep.includes(kind))) out.push("what it must keep");
   return out;
 }
 
@@ -110,6 +134,8 @@ export function writePolicy(doc: Y.Doc, policy: Partial<AgentPolicy>): AgentPoli
     stored.set("maxInserts", next.maxInserts);
     stored.set("maxDeletes", next.maxDeletes);
     stored.set("lockedSections", next.lockedSections);
+    stored.set("onlySections", next.onlySections);
+    stored.set("keep", next.keep);
     stored.set("maxOpenComments", next.maxOpenComments);
   }, "policy");
   return next;
@@ -335,18 +361,23 @@ function chunksOf(text: Y.Text): Chunk[] {
   return out;
 }
 
+const readChunks = (text: Y.Text | string): Chunk[] => (typeof text === "string" ? [{ text, marks: "" }] : chunksOf(text));
+
+function chunksBetween(chunks: Chunk[], from: number, to: number): Chunk[] {
+  const inside: Chunk[] = [];
+  let at = 0;
+  for (const chunk of chunks) {
+    const text = chunk.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+    if (text) inside.push({ text, marks: chunk.marks });
+    at += chunk.text.length;
+  }
+  return inside;
+}
+
 /** Each locked section's heading, with its content in a form that can be compared. */
 function lockedContents(chunks: Chunk[], locked: string[]): Array<{ heading: string; content: string }> {
-  return lockedRanges(chunks.map((c) => c.text).join(""), locked).map(({ heading, from, to }) => {
-    const inside: Chunk[] = [];
-    let at = 0;
-    for (const chunk of chunks) {
-      const text = chunk.text.slice(Math.max(0, from - at), Math.max(0, to - at));
-      if (text) inside.push({ text, marks: chunk.marks });
-      at += chunk.text.length;
-    }
-    return { heading, content: JSON.stringify(inside) };
-  });
+  return lockedRanges(chunks.map((c) => c.text).join(""), locked)
+    .map(({ heading, from, to }) => ({ heading, content: JSON.stringify(chunksBetween(chunks, from, to)) }));
 }
 
 /**
@@ -358,7 +389,7 @@ function lockedContents(chunks: Chunk[], locked: string[]): Array<{ heading: str
  */
 export function changedLockedSection(before: Y.Text | string, after: Y.Text | string, locked: string[]): string | null {
   if (locked.length === 0) return null;
-  const read = (text: Y.Text | string) => lockedContents(typeof text === "string" ? [{ text, marks: "" }] : chunksOf(text), locked);
+  const read = (text: Y.Text | string) => lockedContents(readChunks(text), locked);
   const now = read(after);
   let next = 0;
   for (const section of read(before)) {
@@ -370,7 +401,64 @@ export function changedLockedSection(before: Y.Text | string, after: Y.Text | st
 }
 
 /**
- * Why a document in propose mode, or with locked sections, must refuse this agent update.
+ * The parts of a document agents may not change, when only some sections are open to them.
+ *
+ * An open section is marked by a null, so taking one away is a change even at the end of the
+ * document. Unlike a lock, a heading in a code block does not count: here it would open text
+ * rather than close it.
+ */
+function closedParts(chunks: Chunk[], open: string[]): Array<Chunk[] | null> {
+  const markdown = chunks.map((c) => c.text).join("");
+  const wanted = new Set(open.map(headingName));
+  const found = headings(markdown);
+  const closed: Array<{ from: number; to: number } | null> = [];
+  let at = 0;
+  for (const h of found) {
+    // Inside an open section already, as a smaller heading in it or another of the same name.
+    if (!wanted.has(headingName(h.text)) || h.from < at) continue;
+    if (h.from > at || closed.at(-1) !== null) closed.push({ from: at, to: h.from }, null);
+    at = found.find((next) => next.from > h.from && next.level <= h.level)?.from ?? markdown.length;
+  }
+  closed.push({ from: at, to: markdown.length });
+  return closed.map((range) => range && chunksBetween(chunks, range.from, range.to));
+}
+
+const mayOnlyChange = (open: string[]): string => `Agents may only change ${open.map((s) => `"${s}"`).join(", ")} in this document.`;
+
+const mustKeep = (kind: KeptKind, lost: string): string =>
+  `Agents must keep the ${kind} in this document as they are, in the same order. This edit loses or moves "${lost.length > 80 ? `${lost.slice(0, 80)}...` : lost}".`;
+
+/**
+ * Which rule about content a change breaks, in words for whoever made it, or null.
+ *
+ * Given live text, suggestions count as well: a section has to keep its marks, and what must be
+ * kept has to survive both in the file and once every suggestion is accepted.
+ */
+export function brokenContract(
+  before: Y.Text | string,
+  after: Y.Text | string,
+  policy: Pick<AgentPolicy, "lockedSections" | "onlySections" | "keep">,
+): string | null {
+  const locked = changedLockedSection(before, after, policy.lockedSections);
+  if (locked !== null) return lockedMessage(locked);
+  if (policy.onlySections.length > 0) {
+    const closed = (text: Y.Text | string) => JSON.stringify(closedParts(readChunks(text), policy.onlySections));
+    if (closed(before) !== closed(after)) return mayOnlyChange(policy.onlySections);
+  }
+  if (policy.keep.length === 0) return null;
+  const views = (text: Y.Text | string) => (typeof text === "string" ? [text] : [committedText(text), acceptedText(text)]);
+  const now = views(after);
+  for (const [i, was] of views(before).entries()) {
+    for (const kind of policy.keep) {
+      const lost = firstLostOrMoved(was, now[i]!, kind);
+      if (lost !== null) return mustKeep(kind, lost);
+    }
+  }
+  return null;
+}
+
+/**
+ * Why a document with a mode, locks or a contract to keep must refuse this agent update.
  *
  * The update is tried on a copy and judged by what it did, so it does not matter which tool
  * or client produced it. Null means it may be applied.
@@ -378,7 +466,8 @@ export function changedLockedSection(before: Y.Text | string, after: Y.Text | st
 export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
   const policy = readPolicy(doc);
   // Read-only refuses everything elsewhere, and an ordinary document should not pay for a copy.
-  if (policy.mode === "read-only" || (policy.mode === "edit" && policy.lockedSections.length === 0)) return null;
+  const restricted = policy.lockedSections.length > 0 || policy.onlySections.length > 0 || policy.keep.length > 0;
+  if (policy.mode === "read-only" || (policy.mode === "edit" && !restricted)) return null;
   const copy = new Y.Doc();
   try {
     // This carries updates still waiting for an earlier one, so completing them is judged too.
@@ -390,8 +479,7 @@ export function brokenLimit(doc: Y.Doc, update: Uint8Array): string | null {
     if (policy.mode !== "edit" && committedText(after) !== committedText(before)) {
       return "Agents can only propose changes to this document. Send the edit as a suggestion for a person to accept.";
     }
-    const changed = changedLockedSection(before, after, policy.lockedSections);
-    return changed === null ? null : lockedMessage(changed);
+    return brokenContract(before, after, policy);
   } catch {
     return "This edit could not be read, so it was not applied.";
   } finally {

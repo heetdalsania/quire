@@ -174,3 +174,26 @@ it("does not get a new budget by trying again after a refusal", async () => {
   await other.close();
   expect(await disk()).toBe(`${START}12345678ijklmnop`);
 });
+
+describe("a contract for agents", () => {
+  const FACTS = "# Plan\n\nIntro.\n\n# Notes\n\nUp 25%, see [data](d.csv).\n";
+  beforeEach(() => { const { text } = handle(); text.delete(0, text.length); text.insert(0, FACTS); });
+
+  it("is explained by the tools before anything is sent", async () => {
+    policy({ onlySections: ["Notes"], keep: ["numbers", "links"] });
+    expect(await call("edit_document", { old_text: "Intro.", new_text: "Opening." })).toEqual({ failed: true, text: 'Agents may only change "Notes" in this document.' });
+    expect(await call("edit_document", { old_text: "Up 25%", new_text: "Up 52%", suggest: true })).toMatchObject({ failed: true, text: expect.stringContaining('loses or moves "25%"') });
+    expect((await call("edit_document", { old_text: "Up 25%, see", new_text: "Growth was 25%. See" })).failed).toBe(false);
+    expect((await call("append_document", { text: "More.\n" })).failed).toBe(false);
+    expect((await call("append_document", { text: "\n# Extra\n" })).failed).toBe(true);
+    expect(await disk()).toBe(FACTS.replace("Up 25%, see", "Growth was 25%. See") + "More.\n");
+    expect((await call("get_agent_policy", {})).text).toMatch(/may change: +Notes\nmust keep: +numbers, links/);
+  });
+
+  it("can be set by one agent for another, and only tightened", async () => {
+    expect((await call("set_agent_policy", { only_sections: ["Notes"], keep: ["numbers"] })).text).toContain("may change: Notes, must keep: numbers");
+    expect(await call("set_agent_policy", { only_sections: [] })).toMatchObject({ failed: true, text: expect.stringContaining("sections it may change") });
+    expect(await call("set_agent_policy", { keep: [] })).toMatchObject({ failed: true, text: expect.stringContaining("what it must keep") });
+    expect((await call("set_agent_policy", { keep: ["numbers", "quotes"] })).failed).toBe(false);
+  });
+});

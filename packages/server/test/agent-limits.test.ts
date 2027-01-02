@@ -321,3 +321,78 @@ describe("budgets", () => {
     second.close();
   });
 });
+
+describe("a contract for agents", () => {
+  const START = "# Plan\n\nShip on Friday. The team is small.\n\n## Notes\n\nCosts rose 25% to 40.\n";
+  const edit = async (peer: Awaited<ReturnType<typeof connect>>, from: string, to: string) => {
+    const at = peer.text.toString().indexOf(from);
+    peer.doc.transact(() => { peer.text.delete(at, from.length); peer.text.insert(at, to); });
+    await sleep(250);
+  };
+  beforeEach(() => { const { text } = server.vault.getDoc("plan.md"); text.delete(0, text.length); text.insert(0, START); });
+  const now = () => server.vault.getDoc("plan.md").text.toString();
+
+  it("keeps everything outside the sections agents may change", async () => {
+    writePolicy(server.vault.getDoc("plan.md").doc, { onlySections: ["Notes"] });
+    const agent = await connect(true);
+    await edit(agent, "Friday", "Monday");
+    expect(agent.notices).toEqual(['Agents may only change "Notes" in this document.']);
+    agent.close();
+    const again = await connect(true);
+    await edit(again, "Costs rose", "Spending grew");
+    expect(again.notices).toEqual([]);
+    again.close();
+    const person = await connect(false);
+    await edit(person, "Friday", "Monday");
+    expect(person.notices).toEqual([]);
+    expect(now()).toBe(START.replace("Friday", "Monday").replace("Costs rose", "Spending grew"));
+    person.close();
+  });
+
+  it("does not let an agent lose what it must keep", async () => {
+    writePolicy(server.vault.getDoc("plan.md").doc, { keep: ["numbers"] });
+    const agent = await connect(true);
+    await edit(agent, "Costs rose 25% to 40.", "Costs rose 52% to 40.");
+    expect(agent.notices).toEqual([expect.stringContaining('This edit loses or moves "25%".')]);
+    agent.close();
+    const again = await connect(true);
+    await edit(again, "Costs rose 25% to 40.", "Costs went up by 25%, to 40.");
+    expect(again.notices).toEqual([]);
+    again.close();
+    const person = await connect(false);
+    await edit(person, "25%", "26%");
+    expect(now()).toBe(START.replace("rose 25% to 40", "went up by 26%, to 40"));
+    person.close();
+  });
+
+  it("cannot be relaxed by an agent, or broken with something unreadable", async () => {
+    writePolicy(server.vault.getDoc("plan.md").doc, { onlySections: ["Notes"], keep: ["numbers"] });
+    for (const change of [{ onlySections: [] }, { onlySections: ["Notes", "Plan"] }, { keep: [] }]) {
+      const agent = await connect(true);
+      writePolicy(agent.doc, change);
+      await sleep(200);
+      expect(agent.notices).toEqual([expect.stringContaining("An agent cannot relax its own limits")]);
+      agent.close();
+    }
+    const agent = await connect(true);
+    agent.doc.getMap("agentPolicy").set("keep", "nonsense");
+    await sleep(200);
+    agent.close();
+    expect(hostPolicy()).toMatchObject({ mode: "edit", onlySections: ["Notes"], keep: ["numbers"] });
+  });
+
+  it("says in Activity which facts an allowed edit changed, and not when a person did it", async () => {
+    const lost = async () => ((await (await fetch(`http://127.0.0.1:${server.port}/api/activity?doc=plan.md`)).json()) as { events: Array<{ kind: string; actorKind: string; lost?: string[] }> })
+      .events.filter((e) => e.kind === "edit").map((e) => e.lost ?? null);
+    const person = await connect(false);
+    await edit(person, "40", "41");
+    expect(await lost()).toEqual([null]);
+    person.close();
+    const agent = await connect(true);
+    await edit(agent, "Ship on", "Release on");
+    expect((await lost())[0]).toBeNull();
+    await edit(agent, "25% to 41", "52% to 41");
+    expect((await lost())[0]).toEqual(["25%"]);
+    agent.close();
+  });
+});

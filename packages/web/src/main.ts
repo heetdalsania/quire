@@ -1392,7 +1392,7 @@ insightBtn.onclick = () => {
           },
         )));
         if (activeShareToken) {
-          panel.append(hint(`${policy.maxInserts} characters added and ${policy.maxDeletes} deleted per agent, ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}, locked sections: ${policy.lockedSections.join(", ") || "none"}.`));
+          panel.append(hint(`${policy.maxInserts} characters added and ${policy.maxDeletes} deleted per agent, ${policy.maxOpenComments ? `${policy.maxOpenComments} open comments per agent` : "no limit on comments"}, locked sections: ${policy.lockedSections.join(", ") || "none"}${policy.onlySections.length ? `, may only change: ${policy.onlySections.join(", ")}` : ""}${policy.keep.length ? `, must keep: ${policy.keep.join(", ")}` : ""}.`));
         } else {
           panel.append(agentLimits({ markdown: ytext?.toString() ?? "", policy, usage, change: setPolicy, report: toast }));
         }

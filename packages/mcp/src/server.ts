@@ -8,7 +8,7 @@ import {
   type Author,
   authorOrigin,
   ANY_AGENT,
-  changedLockedSection,
+  brokenContract,
   CommentStore,
   type CommentThread,
   isAssignedTo,
@@ -17,6 +17,8 @@ import {
   committedToFull,
   insertAttributed,
   isRangeLocked,
+  KEPT_KINDS,
+  type KeptKind,
   lockedMessage,
   knownAuthors,
   pendingSuggestions,
@@ -112,9 +114,9 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
     if (policy.mode === "read-only") return { refused: "This document is read-only for agents." };
 
     const current = session.text.toString();
-    const locked = isRangeLocked(current, policy.lockedSections, from, to)?.heading
-      ?? changedLockedSection(current, current.slice(0, from) + change.text + current.slice(to), policy.lockedSections);
-    if (locked) return { refused: lockedMessage(locked) };
+    const locked = isRangeLocked(current, policy.lockedSections, from, to)?.heading;
+    const broken = locked ? lockedMessage(locked) : brokenContract(current, current.slice(0, from) + change.text + current.slice(to), policy);
+    if (broken) return { refused: broken };
 
     const suggestion = newSuggestionId();
     const near = change.yields ? yieldToHuman(session, from, to) : { defer: false };
@@ -612,7 +614,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       title: "Read this document's agent policy",
       description:
         "Report the leash on agents for a document: edit mode, insert and delete budgets, " +
-        "and any sections locked against agent edits. These are enforced by the server, " +
+        "sections locked against agent edits, the only sections agents may change, and what an edit " +
+        "has to keep. These are enforced by the server, " +
         "so an agent cannot exceed them by ignoring this.",
       inputSchema: { path: z.string() },
     },
@@ -627,6 +630,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           `delete budget:  ${policy.maxDeletes} characters per agent, until Quire restarts or a person resets it`,
           `open comments:  ${policy.maxOpenComments || "no limit"} per agent`,
           `locked:         ${policy.lockedSections.join(", ") || "(none)"}`,
+          `may change:     ${policy.onlySections.join(", ") || "any section that is not locked"}`,
+          `must keep:      ${policy.keep.join(", ") || "(nothing in particular)"}`,
           `sections here:  ${headings.join(", ") || "(none)"}`,
         ].join("\n"),
       );
@@ -639,7 +644,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
       title: "Set this document's agent policy",
       description:
         "Constrain what agents may do to this document. Use it to lock sections before " +
-        "handing a document to another agent, or to drop a document to propose-only.",
+        "handing a document to another agent, to limit the work to some sections, or to drop a " +
+        "document to propose-only. An agent can tighten these, never relax them.",
       inputSchema: {
         path: z.string(),
         mode: z.enum(["edit", "propose", "read-only"]).optional(),
@@ -647,6 +653,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         max_deletes: z.number().int().min(0).optional(),
         max_open_comments: z.number().int().min(0).optional().describe("Open comments one agent may have here; 0 means no limit."),
         locked_sections: z.array(z.string()).optional(),
+        only_sections: z.array(z.string()).optional().describe("Headings of the only sections agents may change. Everything else must stay as it is."),
+        keep: z.array(z.enum(KEPT_KINDS)).optional().describe("What every agent edit must leave intact and in order, wherever it is."),
       },
     },
     guard(
@@ -657,6 +665,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         max_deletes,
         max_open_comments,
         locked_sections,
+        only_sections,
+        keep,
       }: {
         path: string;
         mode?: "edit" | "propose" | "read-only" | undefined;
@@ -664,6 +674,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         max_deletes?: number | undefined;
         max_open_comments?: number | undefined;
         locked_sections?: string[] | undefined;
+        only_sections?: string[] | undefined;
+        keep?: KeptKind[] | undefined;
       }) => {
         const session = await join(path);
         const current = readPolicy(session.doc);
@@ -691,6 +703,8 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
           ...(max_deletes !== undefined ? { maxDeletes: max_deletes } : {}),
           ...(max_open_comments !== undefined ? { maxOpenComments: max_open_comments } : {}),
           ...(locked_sections ? { lockedSections: locked_sections } : {}),
+          ...(only_sections ? { onlySections: only_sections } : {}),
+          ...(keep ? { keep } : {}),
         };
         const loosened = loosenedBy(current, wanted);
         if (loosened.length) {
@@ -700,7 +714,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         await session.settle();
         const refused = await refusals(session);
         if (refused) return fail(refused);
-        return ok(`Policy for ${path}: ${next.mode}, +${next.maxInserts}/-${next.maxDeletes}, ${next.maxOpenComments || "unlimited"} open comments per agent, locked: ${next.lockedSections.join(", ") || "none"}`);
+        return ok(`Policy for ${path}: ${next.mode}, +${next.maxInserts}/-${next.maxDeletes}, ${next.maxOpenComments || "unlimited"} open comments per agent, locked: ${next.lockedSections.join(", ") || "none"}, may change: ${next.onlySections.join(", ") || "any other section"}, must keep: ${next.keep.join(", ") || "nothing in particular"}`);
       },
     ),
   );
@@ -945,7 +959,7 @@ export async function createQuireMcpServer(options: McpOptions): Promise<McpServ
         const when = new Date(e.at).toISOString().replace("T", " ").slice(0, 16);
         const who = e.actor ? `${e.actor} (${e.actorKind}, via ${e.via})` : `via ${e.via}`;
         const size = e.kind === "edit" ? ` +${e.inserted ?? 0}/-${e.deleted ?? 0}` : "";
-        return `${when} UTC ${e.kind} ${e.path} ${who}${size}${e.detail ? ` - ${e.detail}` : ""}`;
+        return `${when} UTC ${e.kind} ${e.path} ${who}${size}${e.detail ? ` - ${e.detail}` : ""}${e.lost?.length ? ` - changed or removed: ${e.lost.join(", ")}` : ""}`;
       }).join("\n"));
     }),
   );

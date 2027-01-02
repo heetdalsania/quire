@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Contracts for agents, under **Agent leash** in the Insight panel. Let agents change only some
+  sections, or have them keep the numbers, links, quotes or code already in a document, in order.
+  The host refuses an edit or suggestion that breaks one and says what it would have lost. Agents can
+  set a contract for each other with `set_agent_policy`, and never relax one.
+- Activity names the numbers, links, quotes and code an agent's edit changed or removed.
+
 ## 0.1.0-beta.7 - 2027-01-01
 
 - A host that was asleep or stalled for a moment no longer disconnects everyone when it wakes. It

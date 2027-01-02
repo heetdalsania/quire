@@ -50,6 +50,13 @@ const chinese: Record<string, string> = {
   "Sections agents may not change": "智能体不可修改的章节", "Locked with": "随以下章节锁定：",
   "Section locked.": "章节已锁定。", "Section unlocked.": "章节已解锁。", "not in this document": "不在此文档中",
   "This document has no headings to lock.": "此文档没有可锁定的标题。",
+  "Agents must keep": "智能体必须保留", "Numbers, dates and amounts": "数字、日期和金额", "Links": "链接", "Quotes": "引文", "Code": "代码",
+  "Agents have to leave these as they are.": "智能体必须原样保留这些内容。", "Agents may change these again.": "智能体可以再次修改这些内容。",
+  "Let agents change only some sections": "仅允许智能体修改部分章节",
+  "With none ticked, agents may change any section that is not locked.": "未勾选任何章节时，智能体可修改所有未锁定的章节。",
+  "Agents may change this section, and no section that is not ticked.": "智能体可修改此章节，但不可修改未勾选的章节。",
+  "Section removed from the ones agents may change.": "已将此章节从可修改章节中移除。",
+  "Allowed with": "随以下章节允许：", "This document has no headings to choose.": "此文档没有可选择的标题。",
   "The host enforces these limits. Each agent has its own budget here, until Quire restarts or you reset it. Agents can tighten limits, never relax them.": "这些限制由主机强制执行。每个智能体在此文档中有独立额度，直到 Quire 重启或你将其重置。智能体只能收紧限制，不能放宽。",
   "Prose": "正文", "Editor": "编辑器", "Size": "字号", "Leading": "行高", "Width": "行宽",
 };

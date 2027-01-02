@@ -10,7 +10,8 @@ import {
   writeSyncStep2,
   writeUpdate,
 } from "y-protocols/sync";
-import { type AgentBudget, BudgetLedger, brokenLimit, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { type AgentBudget, BudgetLedger, brokenLimit, KEPT_KINDS, lostItems, type DocHandle, isCommentOnlyUpdate, loosenedBy, measureUpdate, openThreadsByAuthor, readPolicy, SIGNOFFS_KEY, updateTargets } from "@quire/bridge";
+import { MAX_LOST } from "./activity.js";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -48,7 +49,12 @@ export interface RoomActivity {
   detail?: string;
   inserted?: number;
   deleted?: number;
+  lost?: string[];
 }
+
+/** What an edit changed or removed that a reader would want to check, each kept short. */
+const factsLost = (before: string, after: string): string[] =>
+  [...new Set(KEPT_KINDS.flatMap((kind) => lostItems(before, after, kind)))].slice(0, MAX_LOST).map((item) => (item.length > 80 ? `${item.slice(0, 80)}...` : item));
 
 /** One collaborative session over a single document. */
 export class Room {
@@ -311,9 +317,9 @@ export class Room {
           readSyncMessage(decoder, encoder, this.handle.doc, socket);
           // Judged by what changed, not by what was sent: a page registers its author when it
           // opens, and a reconnecting one resends every deletion it knows of.
-          this.reportApplied(socket);
-          if (before !== null) {
-            const after = this.handle.getContent();
+          const after = before === null ? null : this.handle.getContent();
+          this.reportApplied(socket, before === null ? [] : factsLost(before, after!));
+          if (before !== null && after !== null) {
             if (after !== before) {
               const names = [...(this.ownedClients.get(socket) ?? [])]
                 .map((id) => this.awareness.getStates().get(id) as { user?: { name?: string; kind?: string } } | undefined)
@@ -375,7 +381,7 @@ export class Room {
     }
   }
 
-  /** Propose mode and locked sections, checked here so they hold for any client. */
+  /** Propose mode, locked sections and contracts, checked here so they hold for any client. */
   private breaksLimit(message: Uint8Array): string | null {
     try {
       const decoder = decoding.createDecoder(message);
@@ -496,11 +502,11 @@ export class Room {
     return encoding.toUint8Array(encoder);
   }
 
-  private reportApplied(socket: WebSocket): void {
+  private reportApplied(socket: WebSocket, lost: string[]): void {
     const applied = this.applied as Applied | null;
     if (applied?.text) {
       const shape = measureUpdate(applied.update);
-      this.onActivity({ kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted });
+      this.onActivity({ kind: "edit", ...this.speaker(socket), inserted: shape.inserted, deleted: shape.deleted, ...(lost.length ? { lost } : {}) });
     } else if (applied?.comments) this.onActivity({ kind: "comment", ...this.speaker(socket) });
     if (applied?.signoff) this.onActivity({ kind: "signoff", ...this.speaker(socket), detail: applied.signoff });
   }

@@ -62,6 +62,35 @@ test("a person sets a budget and a lock, and agents are held to them", async ({ 
   await expect.poll(() => readFile(join(root, "plan.md"), "utf8")).toBe(`${START.replace("Keep", "")}Ten chars.Ten chars.`);
 });
 
+test("a person says what agents may change and must keep", async ({ page }) => {
+  await page.goto(`${base}/?doc=plan.md`);
+  await expect(page.locator(".status-text")).toHaveText("live");
+  await page.locator("#insight-btn").click();
+  await page.getByRole("checkbox", { name: "Code" }).check();
+  await expect(page.locator(".toast")).toContainText("Agents have to leave these as they are.");
+  await page.getByText("Let agents change only some sections").click();
+  const allowed = page.getByRole("group", { name: "With none ticked" });
+  await allowed.getByRole("checkbox", { name: "Notes" }).check();
+  await expect(page.locator(".toast")).toContainText("Agents may change this section");
+  await page.screenshot({ path: test.info().outputPath("contract.png") });
+  expect(await say("edit_document", { old_text: "Keep this.", new_text: "Changed." })).toBe('Agents may only change "Notes" in this document.');
+  expect(await say("edit_document", { old_text: "Open.", new_text: "Run `npm i` 3 times." })).toContain("Applied");
+  expect(await say("edit_document", { old_text: "npm i", new_text: "npm ci" })).toContain("Agents must keep the code");
+
+  await page.reload();
+  await expect(page.locator(".status-text")).toHaveText("live");
+  await page.locator("#insight-btn").click();
+  await expect(page.getByRole("checkbox", { name: "Code" })).toBeChecked();
+  await expect(allowed.getByRole("checkbox", { name: "Notes" })).toBeChecked();
+  await page.getByRole("checkbox", { name: "Code" }).uncheck();
+  await expect(page.locator(".toast")).toContainText("Agents may change these again.");
+  expect(await say("edit_document", { old_text: "3 times", new_text: "4 times" })).toContain("Applied");
+  expect(await say("list_activity", {})).toContain("changed or removed: 3");
+  await allowed.getByRole("checkbox", { name: "Notes" }).uncheck();
+  await expect(page.locator(".toast")).toContainText("Section removed");
+  expect(await say("edit_document", { old_text: "Keep this.", new_text: "Changed." })).toContain("Applied");
+});
+
 test("a message does not take clicks meant for what it covers", async ({ page }) => {
   await page.goto(`${base}/?doc=plan.md`);
   await expect(page.locator(".status-text")).toHaveText("live");
